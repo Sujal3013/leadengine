@@ -1,0 +1,32 @@
+{
+  "name": "leadengine",
+  "version": "0.1.0",
+  "private": true,
+  "description": "LinkedIn post leads -> semantic + location gates -> multi-source email/phone enrichment",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc",
+    "run": "node src/cli.ts run",
+    "list": "node src/cli.ts list",
+    "search": "node src/cli.ts run inputs/meta-ads-buyers.json --once --no-enrich",
+    "jobs": "node src/jobs/run.ts",
+    "sync": "node src/cli.ts sync",
+    "usage": "node scripts/ops/apify-usage.ts",
+    "daily": "bash scripts/ops/daily.sh",
+    "scorecard": "node scripts/analysis/scorecard.ts output/looking-for-a-meta-ads-freelan_any_91a557c2.xlsx"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.3.0",
+    "exceljs": "^4.4.0",
+    "libphonenumber-js": "^1.13.15",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2"
+  }
+}

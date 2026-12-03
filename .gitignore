@@ -1,0 +1,6 @@
+node_modules/
+# lead data: names, emails, phone numbers
+output/
+.env
+*.lock
+.DS_Store

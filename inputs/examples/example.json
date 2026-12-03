@@ -1,0 +1,18 @@
+{
+  "service": "Meta ads management",
+  "keywords": ["looking for a meta ads agency", "need a media buyer"],
+  "locations": ["Dubai", "UAE"],
+  "leads": [
+    {
+      "linkedin_url": "https://www.linkedin.com/in/example-founder",
+      "first_name": "Example",
+      "last_name": "Founder",
+      "company": "ExampleCo",
+      "company_domain": "",
+      "country": "AE",
+      "score": 82,
+      "about": "Founder at ExampleCo. Reach me at example.founder@exampleco.ae or WhatsApp +971 50 123 4567",
+      "post_text": "Our Meta ROAS dropped from 3.1 to 1.4. Can anyone recommend an agency that knows creative testing?"
+    }
+  ]
+}

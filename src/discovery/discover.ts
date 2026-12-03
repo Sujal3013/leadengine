@@ -1,0 +1,610 @@
+// Discovery: search -> LinkedIn posts -> real buyers in the target locations -> leads.
+//
+// Stage 1, qualify posts (nothing is enriched yet):
+//   1. plan      one query per buyer phrase (the user's own + paraphrases), place-bound
+//                first. Made once per workbook (Claude Sonnet), saved in the Inputs tab.
+//   2. fetch     posts per query, newest first (Apify), a few queries at a time; new
+//                posts only; saved as soon as they arrive (they are paid for)
+//   3. gate      buyer or seller? which phrase does it match in meaning? where is the
+//                author, and where is the need? (Claude Haiku), newest post first
+//   4. location  author signals (profile, company offices, website domain, phones, the
+//                AI's "based in") and, by default, the place the post says the work is for
+// Stage 2, only for the posts that passed:
+//   5. leads     one per author, holding their NEWEST qualifying post
+//   6. last post each new person's most recent LinkedIn post (Apify)
+// The enrichment engine then finds emails and phones for these leads.
+//
+// Every post is recorded in the Posts tab with its verdict and reason, kept or not.
+import type { Config } from '../config.ts';
+import { addLead, normalizeUrl, type NewLead } from '../enrichment/engine.ts';
+import { ApifyRunError } from '../shared/apify-run.ts';
+import type { RunBudget } from '../shared/budget.ts';
+import { isLinkService } from '../shared/extract.ts';
+import type { LeadRec, PostRec, Store } from '../storage/store.ts';
+import type { InputSpec } from '../storage/workbook.ts';
+import { activityId, dedupeKey, normUrl, type FetchIndexPosts, type FetchLatestPosts, type FetchPosts, type FetchProfiles, type Post } from './apify.ts';
+import { classify, type GateResult } from './gate.ts';
+import { prefilter, score } from './intent.ts';
+import type { Llm } from './llm.ts';
+import { countryCodes, mentionedTarget, resolve, structuredSignals, targetPlaces, type Place } from './location.ts';
+import { isPlaceBound, keywordSetsOf, makePlan, type Plan } from './planner.ts';
+
+export interface PlanHolder { plan: Plan | null }
+
+export interface DiscoverDeps {
+  store: Store & PlanHolder;
+  spec: InputSpec;
+  cfg: Config;
+  llm: Llm;
+  fetchPosts: FetchPosts;
+  fetchLatestPosts?: FetchLatestPosts;
+  fetchIndexPosts?: FetchIndexPosts;
+  /** PROFILE_FETCH=after_gate: author details for the posts that passed the AI. */
+  fetchProfiles?: FetchProfiles;
+  /** The Apify money this run may spend (APIFY_RUN_BUDGET_USD); none = no limit. */
+  budget?: RunBudget;
+  now: () => Date;
+  log?: (msg: string) => void;
+  replan?: boolean;
+  /** Judge again the stored posts that were dropped, with today's rules (AI cost only). */
+  rejudge?: boolean;
+  /** false = search nothing new (with rejudge: only re-judge what is stored). */
+  fetch?: boolean;
+}
+
+export interface DiscoverReport {
+  queries: number;
+  fetched: number;
+  fresh: number;
+  kept: number;
+  verdicts: Record<string, number>;
+  usd: number;
+  note: string;
+}
+
+export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
+  const dc = d.cfg.discovery;
+  const log = d.log ?? (() => {});
+  const t = await d.store.load();
+  const report: DiscoverReport = { queries: 0, fetched: 0, fresh: 0, kept: 0, verdicts: {}, usd: 0, note: '' };
+  const spend = (source: string, usd: number) => {
+    if (usd <= 0) return;
+    t.spend.push({ at: d.now().toISOString(), lead_id: 0, source, usd });
+    report.usd += usd;
+    if (/^(apify|sandhive)/.test(source)) d.budget?.add(usd);
+  };
+  // Apify spend of this run is capped (APIFY_RUN_BUDGET_USD): a call starts only when its
+  // worst case fits next to the calls already running. What does not fit waits for the next run.
+  let inFlight = 0;
+  let overBudget = 0;
+  const reserve = async <T>(worstUsd: number, call: () => Promise<T>): Promise<T | null> => {
+    if (d.budget && !d.budget.fits(worstUsd, inFlight)) { overBudget++; return null; }
+    inFlight += worstUsd;
+    try { return await call(); } finally { inFlight -= worstUsd; }
+  };
+  // Saves happen one at a time even when fetches run side by side.
+  let saving = Promise.resolve();
+  const checkpoint = () => (saving = saving.then(() => d.store.save(t)));
+
+  // 1. plan
+  let plan = d.replan ? null : d.store.plan;
+  if (!plan) {
+    const r = await makePlan(d.llm, d.spec, dc.plannerModel, { placeBound: dc.queryLimit, locationFree: dc.globalQueryLimit }, d.now());
+    plan = r.plan;
+    d.store.plan = plan;
+    spend('claude-planner', r.usd);
+    log(`plan: ${plan.queries.length} queries, targets ${plan.targets.map((x) => x.city ? `${x.country}/${x.city}` : x.country).join(', ') || 'anywhere'}`);
+  }
+
+  // Discovery may use at most half of what is left of today's budget: enrichment needs the rest.
+  const dayStart = new Date(d.now());
+  dayStart.setUTCHours(0, 0, 0, 0);
+  const dayLeft = d.cfg.dailySpendCapUsd - t.spend.filter((s) => Date.parse(s.at) >= dayStart.getTime()).reduce((a, s) => a + s.usd, 0);
+  const history = queryHistory(t.posts);
+  const postsFor = (q: string) => {
+    const base = isPlaceBound(q) ? dc.maxPostsPerQuery : dc.globalMaxPostsPerQuery;
+    return dc.queryYield && isProvenDry(history.get(q)) ? Math.min(base, dc.queryYieldMinPosts) : base;
+  };
+  const queries: string[] = [];
+  let planned = 0;
+  for (const q of d.fetch === false ? [] : searchQueries(d.spec, plan, dc.hiringLeads)) {
+    const cost = postsFor(q) * dc.apifyUsdPerPost;
+    if (planned + cost > dayLeft * 0.5) break;
+    planned += cost;
+    queries.push(q);
+  }
+  const wanted = searchQueries(d.spec, plan, dc.hiringLeads).length;
+  if (d.fetch !== false && queries.length < wanted) {
+    report.note = `daily budget: ran ${queries.length} of ${wanted} queries`;
+    log(report.note);
+  }
+
+  // 2. fetch, a few queries at a time. The same post can come from two queries or two
+  // sources, so posts are told apart by their activity number.
+  const seen = new Set(t.posts.flatMap((p) => [p.post_id, activityId(p.post_url) ?? p.post_id]));
+  const fresh: { post: Post; rec: PostRec }[] = [];
+  const byKey = new Map<string, Post>();
+  const take = (posts: Post[]) => {
+    for (const post of posts) {
+      const k = dedupeKey(post);
+      if (seen.has(k) || seen.has(post.id)) {
+        // Found again by another source: keep what it knows about the author's country.
+        const first = byKey.get(k);
+        if (first && post.author.indexCountry) first.author.indexCountry ??= post.author.indexCountry;
+        continue;
+      }
+      seen.add(k);
+      seen.add(post.id);
+      byKey.set(k, post);
+      const rec = newPostRec(post, d.now());
+      t.posts.push(rec);
+      fresh.push({ post, rec });
+    }
+  };
+  let stop = false;
+  const jobs = queries.map((q, i) => async () => {
+    if (stop) return;
+    let posts: Post[];
+    try {
+      const got = await reserve(postsFor(q) * dc.apifyUsdPerPost, () => d.fetchPosts(q, postsFor(q)));
+      if (!got) return;
+      posts = got;
+    } catch (e: any) {
+      log(`apify failed for ${q}: ${e?.message ?? e}`);
+      // A run that started still costs money: its own cost when known, the worst case when the
+      // start itself is in doubt (3 Dec 2026: $2.56 spent that the run budget never saw).
+      spend('apify', e instanceof ApifyRunError ? e.usd : e?.kind === 'uncertain' ? postsFor(q) * dc.apifyUsdPerPost : 0);
+      if (e?.kind === 'auth' || /free plan|monthly usage|limit exceeded|concurrent/i.test(String(e?.message))) stop = true; // every query would fail the same way
+      return;
+    }
+    report.queries++;
+    report.fetched += posts.length;
+    // The run's real cost when the fetcher reports it (empty searches are billed too), else the estimate.
+    spend('apify', Math.max(Number((posts as Post[] & { usd?: number }).usd) || 0, posts.length * dc.apifyUsdPerPost));
+    take(posts);
+    log(`query ${i + 1}/${queries.length}: ${posts.length} posts  ${q}`);
+    await checkpoint(); // these posts are paid for
+  });
+
+  // The country-filtered index: every keyword set, only posts from the target countries.
+  const countries = [...new Set(plan.targets.map((x) => x.country))];
+  if (d.fetch !== false && dc.indexSource && d.fetchIndexPosts && countries.length) {
+    const sets = keywordSetsOf(plan.queries).slice(0, dc.indexQueryLimit);
+    sets.forEach((q, i) => jobs.push(async () => {
+      let posts: Post[];
+      try {
+        const got = await reserve(dc.indexMaxPosts * dc.indexUsdPerPost, () => d.fetchIndexPosts!(q, countries));
+        if (!got) return;
+        posts = got;
+      } catch (e: any) {
+        return void log(`index failed for ${q}: ${e?.message ?? e}`);
+      }
+      report.queries++;
+      report.fetched += posts.length;
+      spend('sandhive', posts.length * dc.indexUsdPerPost);
+      take(posts);
+      log(`index ${i + 1}/${sets.length}: ${posts.length} posts  ${q}`);
+      await checkpoint();
+    }));
+  }
+  await pool(jobs, dc.fetchConcurrency);
+  report.fresh = fresh.length;
+  if (overBudget) {
+    report.note = [report.note, `Apify run budget ($${d.budget!.limit}): ${overBudget} searches left for the next run`].filter(Boolean).join('; ');
+    log(report.note);
+  }
+
+  // --rejudge: posts dropped by an earlier version of the rules get another look. Their
+  // author signals are rebuilt from the Location Evidence column; no new Apify call.
+  if (d.rejudge) {
+    const again = t.posts.filter((p) => !p.lead_id && !fresh.some((f) => f.rec === p) &&
+      (REJUDGE.has(p.verdict) || (p.verdict === 'wrong_location' && /index_geo:WWW/.test(p.location_evidence ?? ''))));
+    for (const rec of again) fresh.push({ post: postFromRec(rec), rec });
+    log(`rejudge: ${again.length} stored posts`);
+  }
+  // Posts whose profile lookup failed last time get it now, with every run.
+  const stuck = t.posts.filter((p) => p.verdict === 'needs_profile' && !fresh.some((f) => f.rec === p));
+  for (const rec of stuck) fresh.push({ post: postFromRec(rec), rec });
+  if (stuck.length) log(`${stuck.length} posts still waiting for their author's profile`);
+
+  // 3 + 4. gate and location, newest post first
+  fresh.sort((a, b) => b.post.postedAt.localeCompare(a.post.postedAt));
+  const phrases = d.spec.keywords ?? [];
+  const places = targetPlaces(d.spec.locations ?? [], plan.targets);
+  const waiting: Waiting = new Map();
+  await pool(fresh.map(({ post, rec }) => () => judge(d, plan!, phrases, places, post, rec, spend, d.fetchProfiles ? waiting : undefined)), dc.gateConcurrency);
+  await checkpoint();
+
+  // 4b. PROFILE_FETCH=after_gate: the authors of the posts that passed, looked up in one batch,
+  // then only the location part of the verdict is decided again (no new AI call).
+  if (waiting.size && d.fetchProfiles) {
+    const byUrl = new Map<string, Post['author']>();
+    // Newest posts first, so a budget that cannot cover every author covers the freshest leads.
+    const queue = [...waiting].sort((a, b) => b[1].post.postedAt.localeCompare(a[1].post.postedAt));
+    for (const [, { post }] of queue) byUrl.set(normUrl(post.author.url), post.author);
+    const affordable = d.budget ? Math.floor((d.budget.left() + 1e-9) / dc.profileUsd) : Infinity;
+    const asked = new Set([...byUrl.keys()].slice(0, affordable));
+    const authors = [...byUrl].filter(([k]) => asked.has(k)).map(([, a]) => a);
+    const people = authors.filter((a) => a.type === 'profile').map((a) => a.url);
+    const companies = authors.filter((a) => a.type === 'company').map((a) => a.url);
+    if (asked.size < byUrl.size) log(`Apify run budget: ${byUrl.size - asked.size} author lookups left for the next run`);
+    try {
+      const got = authors.length ? await d.fetchProfiles(people, companies) : new Map();
+      spend('apify-profiles', got.size * dc.profileUsd);
+      for (const [rec, { post, g, kind }] of waiting) {
+        const more = got.get(normUrl(post.author.url));
+        // No details came back: the post keeps waiting. Deciding it on "no location" would keep
+        // an author who may be in an excluded country.
+        if (!more) continue;
+        for (const [k, v] of Object.entries(more)) if (v !== null && v !== undefined && !(Array.isArray(v) && v.length === 0)) (post.author as any)[k] = v;
+        rec.headline ??= post.author.headline;
+        rec.company ??= post.author.companyName;
+        post.author.profiled = true;
+        rec.verdict = located(kind, place(d, plan, places, post, rec, g));
+      }
+      log(`profiles: ${got.size} of ${byUrl.size} authors looked up after the AI`);
+    } catch (e: any) {
+      // They stay "needs_profile" and are tried again on the next run (AI cost only).
+      log(`profile lookup failed: ${e?.message ?? e}. ${waiting.size} posts wait for the next run.`);
+    }
+    await checkpoint(); // these profiles are paid for
+  }
+
+  // 5. leads: one per author, holding their newest qualifying post
+  const byUrl = new Map(t.leads.map((l) => [normalizeUrl(l.linkedin_url), l]));
+  const newPeople: LeadRec[] = [];
+  const leadPost = new Map(t.posts.filter((p) => p.lead_id && (p.verdict === 'keep' || p.verdict === 'job_board')).map((p) => [p.post_url, p.verdict]));
+  for (const { post, rec } of fresh) {
+    // Buyers' posts are leads; job board posts are secondary leads (owner, 3 Dec 2026).
+    if (rec.verdict === 'keep' || (rec.verdict === 'job_board' && dc.jobBoardLeads)) {
+      const url = normalizeUrl(post.author.url);
+      const existing = byUrl.get(url);
+      if (existing) {
+        // A buyer's own ask is never replaced by the same person's job board post.
+        const downgrade = rec.verdict === 'job_board' && leadPost.get(existing.post_url ?? '') === 'keep';
+        rec.verdict = 'repeat_author';
+        rec.lead_id = existing.id;
+        // A newer qualifying post replaces the older one on the lead.
+        if (!downgrade && post.postedAt && post.postedAt > (existing.posted_at ?? '')) {
+          Object.assign(existing, { post_url: post.url, post_text: post.text, posted_at: post.postedAt, score: Math.max(existing.score, rec.buyer_score) });
+        }
+      } else {
+        rec.lead_id = addLead(t, leadFromPost(post, rec), d.now());
+        const lead = t.leads.find((l) => l.id === rec.lead_id)!;
+        byUrl.set(url, lead);
+        if (post.author.type === 'profile') newPeople.push(lead);
+        report.kept++;
+      }
+    }
+    report.verdicts[rec.verdict] = (report.verdicts[rec.verdict] ?? 0) + 1;
+  }
+  await checkpoint();
+
+  // 6. each new person's most recent LinkedIn post
+  if (dc.lastPostLookup && d.fetchLatestPosts && newPeople.length && (!d.budget || d.budget.fits(newPeople.length * 2 * 0.002))) {
+    try {
+      const latest = await d.fetchLatestPosts(newPeople.map((l) => l.linkedin_url));
+      spend('apify-last-post', latest.size * 2 * 0.002);
+      for (const l of newPeople) {
+        const p = latest.get(l.linkedin_url);
+        l.last_post_url = p && (!l.posted_at || p.postedAt >= l.posted_at) ? p.url : l.post_url;
+      }
+      log(`last posts: ${latest.size} of ${newPeople.length} people`);
+    } catch (e: any) {
+      log(`last post lookup failed: ${e?.message ?? e}. The qualifying post is used instead.`);
+      for (const l of newPeople) l.last_post_url ??= l.post_url;
+    }
+  } else {
+    for (const l of newPeople) l.last_post_url ??= l.post_url;
+  }
+  await checkpoint();
+  await saving;
+  return report;
+}
+
+type Waiting = Map<PostRec, { post: Post; g: GateResult; kind: 'keep' | 'job_board' }>;
+
+async function judge(d: DiscoverDeps, plan: Plan, phrases: string[], places: Place[], post: Post, rec: PostRec, spend: (s: string, usd: number) => void, waiting?: Waiting): Promise<void> {
+  const dc = d.cfg.discovery;
+  const signals = structuredSignals(post);
+  const setLoc = (r: { country: string | null; city: string | null; confidence: number; evidence: string }) =>
+    Object.assign(rec, { country: r.country, city: r.city, location_confidence: r.confidence, location_evidence: r.evidence });
+  const pre = resolve(signals, plan.targets);
+  const mention = mentionedTarget(post.text, places);
+
+  // exclude_locations: an author clearly in an excluded country is dropped before the AI call.
+  const excluded = countryCodes(d.spec.exclude_locations ?? []);
+  if (pre.country && excluded.includes(pre.country) && pre.confidence >= 0.8) {
+    setLoc(pre);
+    return void Object.assign(rec, { verdict: 'excluded_location', reason: `based in ${pre.country}, an excluded country` });
+  }
+
+  // The author is clearly elsewhere and the post names no target place: no AI call needed.
+  // Most posts from location-free queries end here, which keeps those queries cheap.
+  if (pre.match === false && pre.confidence >= 0.8 && (dc.locationMatch === 'author' || !mention)) {
+    setLoc(pre);
+    return void Object.assign(rec, { verdict: 'wrong_location', reason: `based in ${pre.country}; the post names no target place` });
+  }
+  if (!post.text.trim()) return void Object.assign(rec, { verdict: 'empty', reason: 'post has no text' });
+  // Leads are worth a DM while the ask is fresh: the owner wants at most a week (3 Dec 2026).
+  // Older posts are recorded but never read by the AI.
+  const ageDays = post.postedAt ? (d.now().getTime() - Date.parse(post.postedAt)) / 86_400_000 : 0;
+  // 6 hours of grace: a post found by a 24-hour search may be judged an hour or two later.
+  if (dc.leadMaxAgeDays > 0 && ageDays > dc.leadMaxAgeDays + 0.25) {
+    setLoc(pre);
+    return void Object.assign(rec, { verdict: 'too_old', reason: `posted ${Math.floor(ageDays)} days ago; leads are kept up to ${dc.leadMaxAgeDays} days` });
+  }
+  // Free word rules for the clear cases only (job seekers, CV requests, sellers pitching,
+  // courses). Any buyer's ask in the post ("hiring a freelance media buyer") skips them
+  // and goes to the AI, which reads the whole post.
+  const pf = dc.prefilter ? prefilter(post.text) : null;
+  if (pf) {
+    setLoc(pre);
+    return void Object.assign(rec, { verdict: pf.verdict, reason: pf.reason });
+  }
+
+  const ask = () => classify(d.llm, post, d.spec.service ?? phrases.join(', '), phrases, plan.terms, dc.gateModel, plan.negatives, plan.roles ?? [], plan.pains ?? []);
+  let g: GateResult;
+  try {
+    const r = await ask();
+    spend('claude-gate', r.usd);
+    g = r.data;
+    // A second reading (a third on disagreement, majority wins) for the posts whose verdict
+    // decides a lead: those that pass the content checks, and strong asks that are dropped.
+    const first = contentVerdict(dc, g);
+    if (dc.secondOpinion && (first === null || (SECOND_LOOK.has(first) && g.buyer_score >= 60))) {
+      const r2 = await ask();
+      spend('claude-gate', r2.usd);
+      if ((contentVerdict(dc, r2.data) === null) !== (first === null)) {
+        const r3 = await ask();
+        spend('claude-gate', r3.usd);
+        // r3 breaks the tie; the reading on r3's side is the one kept.
+        if ((contentVerdict(dc, r3.data) === null) !== (first === null)) g = r2.data;
+      }
+    }
+  } catch (e: any) {
+    setLoc(pre);
+    return void Object.assign(rec, { verdict: 'unclassified', reason: String(e?.message ?? e).slice(0, 200) });
+  }
+  Object.assign(rec, {
+    buyer_score: g.buyer_score, relevance_score: g.relevance_score, author_role: g.author_role, signal: g.signal, provider_sought: g.provider_sought,
+    matched_phrase: g.matched_phrase, need: g.need, engagement: g.engagement, urgency: g.urgency,
+    company: g.company ?? post.author.companyName ?? (post.author.type === 'company' ? post.author.name : null), reason: g.reason,
+  });
+  const s = score(g.checks, g.lead_type);
+  Object.assign(rec, { intent_points: s.points, tier: s.tier, lead_type: g.lead_type ?? null, signals: s.signals || null, evidence: g.evidence || null, first_dm: g.first_dm || null });
+
+  const content = contentVerdict(dc, g);
+  // A buyer's post (content null) or a job board post (a secondary lead) is decided by where
+  // the author and the work are: job boards from excluded countries are dropped like any post.
+  const kind = content === null ? 'keep' : content === 'job_board' && dc.jobBoardLeads ? 'job_board' : null;
+  // PROFILE_FETCH=after_gate: the post came without its author's profile. A post that passed
+  // every content check needs it to decide the location; it waits for the batch lookup.
+  if (kind && waiting && dc.profileFetch === 'after_gate' && !post.author.profiled) {
+    place(d, plan, places, post, rec, g);
+    rec.verdict = 'needs_profile';
+    waiting.set(rec, { post, g, kind });
+    return;
+  }
+  const where = place(d, plan, places, post, rec, g);
+  rec.verdict = kind ? located(kind, where) : content!;
+}
+
+/** The final verdict of a post that passed the content checks, once its location is known. */
+const located = (kind: 'keep' | 'job_board', where: string) => (where === 'keep' ? kind : where);
+
+export interface QueryHistory { posts: number; leads: number; days: number }
+
+/** Per search phrase: posts bought, leads made, and on how many different days it was searched. */
+export function queryHistory(posts: PostRec[]): Map<string, QueryHistory> {
+  const out = new Map<string, QueryHistory & { dayset: Set<string> }>();
+  for (const p of posts) {
+    const h = out.get(p.query) ?? { posts: 0, leads: 0, days: 0, dayset: new Set<string>() };
+    h.posts++;
+    if (p.lead_id) h.leads++;
+    h.dayset.add(String(p.fetched_at).slice(0, 10));
+    h.days = h.dayset.size;
+    out.set(p.query, h);
+  }
+  return out;
+}
+
+/** A phrase searched on 2+ days, 40+ posts, never a lead (QUERY_YIELD=on gives it fewer posts). */
+export const isProvenDry = (h: QueryHistory | undefined) => !!h && h.days >= 2 && h.posts >= 40 && h.leads === 0;
+
+const FREELANCE = new Set(['freelance_or_project', 'agency_or_partner']);
+
+/** Someone would join as an employee (permanent or salaried contract), not as a freelancer or agency. */
+export const employeeHire = (g: Pick<GateResult, 'hire_type' | 'provider_sought' | 'fulltime_job'>) =>
+  !FREELANCE.has(g.hire_type) && (g.hire_type === 'employee_permanent' || g.hire_type === 'employee_contract' || g.provider_sought === 'employee' || g.fulltime_job);
+
+/** Gambling or illegal work; an agency with gambling among other sectors unless that is allowed. */
+export const isRestricted = (r: string | null | undefined, allowMixed: boolean, dropHighRisk = false) =>
+  r === 'gambling' || r === 'illegal' || (r === 'mixed_includes_gambling' && !allowMixed) || (r === 'high_risk' && dropHighRisk);
+
+/** A required language the team does not work in ("ar" when only "en,hi" are fine). */
+export function otherLanguage(required: string[] | null | undefined, ok: string[]): string | null {
+  return (required ?? []).map((l) => l.trim().toLowerCase().slice(0, 2)).find((l) => l && !ok.includes(l)) ?? null;
+}
+
+/** Content verdicts where a strong ask (buyer score 60+) gets a second AI reading. */
+const SECOND_LOOK = new Set(['off_topic', 'not_buyer', 'low_score', 'other_platform']);
+
+/**
+ * What the post says, before location: a drop verdict, or null when it is a buyer's post that
+ * passes every content check. Same rules as always; the AI answers, the code decides.
+ */
+export function contentVerdict(dc: Config['discovery'], g: GateResult): string | null {
+  const s = score(g.checks, g.lead_type);
+  const outside = g.checks?.wants_outside_help === true;
+  // A big company hiring an employee (full-time, or salaried on contract / fixed-term) is not a
+  // client for an outside freelancer, whoever posts it (the owner, 3 Dec 2026: "MNCs hiring
+  // employees for contractual roles do not count"; e.g. a Dentsu team hire).
+  const mncHire = g.large_company && (g.fulltime_job || g.employment_contract) && !outside;
+  return !g.is_english ? 'not_english'
+    : g.relevance_score < dc.minRelevance ? 'off_topic'
+    // Influencers and marketers sharing tips: written for an audience, nobody is buying.
+    : g.post_kind === 'tips_or_opinion' ? 'tips_post'
+    // No gambling or illegal work, ever (owner, 3 Dec 2026). An agency that lists gambling among
+    // its client sectors is dropped too unless GAMBLING_MIXED=keep.
+    : isRestricted(g.restricted_business, dc.allowMixedGambling, dc.dropHighRisk) ? 'restricted_business'
+    : mncHire ? 'mnc_salaried'
+    // Freelance and project work only, no jobs (owner, 3 Dec 2026: "less to none job posts").
+    // A recruiter's or jobs page's post counts only when it is clearly freelance or agency work:
+    // 6 of the 7 job board leads of 3 Dec were salaried full-time roles.
+    : !dc.hiringLeads && g.author_role === 'job_board_or_recruiter' && !FREELANCE.has(g.hire_type) ? 'permanent_job'
+    // The team works remotely from India, in English and Hindi (owner, 3 Dec 2026): "an agency
+    // BASED IN CAIRO", on-site roles and "Arabic-speaking" asks cannot be served.
+    : g.local_provider_required ? 'local_only'
+    : otherLanguage(g.languages_required, dc.okLanguages) ? 'language_required'
+    // Recruiters and job pages: secondary leads (a company needs the work), still checked for
+    // location below; a plain drop when JOB_BOARD_LEADS=off.
+    : g.author_role === 'job_board_or_recruiter' ? 'job_board'
+    : g.author_role === 'seller' || g.self_promo || g.lead_type === 'seller' ? 'self_promo'
+    : g.author_role === 'job_seeker' ? 'not_buyer'
+    // The ads work is on another platform only (a headhunter's LinkedIn Ads job scored
+    // "hot 12" on a re-judge, 26 Nov): not the Meta ads service.
+    : g.other_platform_only ? 'other_platform'
+    // The three buying signals; hiring and pain can each be turned off in .env.
+    // In-house hiring is off with HIRING_LEADS=off; "hiring a freelance media buyer" is a
+    // buyer of the service, not a job, and stays.
+    : g.signal === 'hiring' && !dc.hiringLeads && !outside && (g.fulltime_job || !['agency', 'freelancer', 'either'].includes(g.provider_sought)) ? 'hiring_off'
+    : (g.author_role === 'hiring_company' || g.lead_type === 'recruitment') && !dc.hiringLeads && g.fulltime_job ? 'hiring_off'
+    : g.lead_type === 'agency_partnership' && !dc.agencyLeads ? 'agency_off'
+    : g.signal === 'pain' && !dc.painLeads ? 'pain_off'
+    // Anyone else hiring an employee (permanent or salaried contract) is a job, not a client.
+    : !dc.hiringLeads && employeeHire(g) ? 'permanent_job'
+    // A lead wants outside help, or is a buying signal the .env allows (hiring, pain).
+    : !outside && !(g.signal === 'hiring' && dc.hiringLeads) && !(g.signal === 'pain' && dc.painLeads) ? 'not_buyer'
+    : s.points < dc.minIntentPoints ? 'low_score'
+    : null;
+}
+
+/**
+ * Where the author is, and the location verdict. The author's PROFILE location decides
+ * first. A post whose author is elsewhere is kept only when the work or business is in a
+ * target place NOW (the AI's post_country): a place merely named ("future expansion into
+ * Dubai", a jobs page listing) does not count.
+ */
+function place(d: DiscoverDeps, plan: Plan, places: Place[], post: Post, rec: PostRec, g: GateResult): string {
+  const dc = d.cfg.discovery;
+  const signals = structuredSignals(post);
+  const mention = mentionedTarget(post.text, places);
+  const excluded = countryCodes(d.spec.exclude_locations ?? []);
+  const author = resolve(g.author_country ? [...signals, { country: g.author_country, weight: 0.5, source: 'post_text' }] : signals, plan.targets);
+  const authorHere = author.match === true && author.confidence >= dc.minLocationConfidence;
+  const postCountry = g.post_country && plan.targets.some((x) => x.country === g.post_country) ? g.post_country : null;
+  const postHere = dc.locationMatch === 'author_or_post' && !!postCountry;
+  const loc = authorHere || !postHere ? author
+    : { country: postCountry, city: mention?.country === postCountry ? mention.city : null, confidence: 1, evidence: `${author.evidence} · post:${postCountry}` };
+  Object.assign(rec, { country: loc.country, city: loc.city, location_confidence: loc.confidence, location_evidence: loc.evidence });
+  return author.country && excluded.includes(author.country) && author.confidence >= dc.minLocationConfidence ? 'excluded_location'
+    // The work is in an excluded country even when the author is not ("looking for an ads
+    // agency in India", from a profile in Nepal, was kept until 3 Dec 2026).
+    : g.post_country && excluded.includes(g.post_country) ? 'excluded_location'
+    // "Anywhere except ...": an author with no location signal at all is kept, country blank.
+    : plan.targets.length === 0 && author.match === null ? 'keep'
+    : authorHere || postHere ? 'keep'
+    : author.match === null ? (dc.keepUnknownLocation ? 'keep' : 'unknown_location')
+    : author.match ? 'weak_location'
+    : 'wrong_location';
+}
+
+function newPostRec(p: Post, now: Date): PostRec {
+  return {
+    post_id: p.id, post_url: p.url, posted_at: p.postedAt, query: p.query,
+    author_name: p.author.name, author_url: p.author.url, author_type: p.author.type, headline: p.author.headline,
+    text: p.text, verdict: 'unclassified', buyer_score: 0, relevance_score: 0, author_role: null, signal: null, provider_sought: null, matched_phrase: null, need: null, engagement: null, urgency: null,
+    company: null, country: null, city: null, location_confidence: 0, location_evidence: null, reason: null,
+    intent_points: 0, tier: null, lead_type: null, signals: null, evidence: null, first_dm: null,
+    lead_id: 0, fetched_at: now.toISOString(),
+  };
+}
+
+function domainOf(website: string | null): string | null {
+  if (!website) return null;
+  try {
+    const host = new URL(/^https?:\/\//i.test(website) ? website : `https://${website}`).hostname.replace(/^www\./, '');
+    return isLinkService(host) ? null : host; // a Calendly or Linktree link is not the company's domain
+  } catch { return null; }
+}
+
+export function leadFromPost(p: Post, rec: PostRec): NewLead {
+  const a = p.author;
+  const post = { post_url: p.url || null, posted_at: p.postedAt || null, post_text: p.text, country: rec.country, score: rec.buyer_score };
+  if (a.type === 'company') {
+    // A company page has no "latest post" lookup: its qualifying post stands in.
+    return { linkedin_url: a.url, full_name: a.name, company: a.name, website: a.website, company_domain: domainOf(a.website), last_post_url: p.url || null, ...post };
+  }
+  const parts = a.name.split(/\s+/).filter(Boolean);
+  return {
+    linkedin_url: a.url,
+    full_name: a.name,
+    first_name: a.firstName ?? parts[0] ?? null,
+    last_name: a.lastName ?? (parts.slice(1).join(' ') || null),
+    company: rec.company,
+    // A person's own website is often their company's; the crawl decides what it holds.
+    website: a.website,
+    about: a.about,
+    ...post,
+  };
+}
+
+async function pool(jobs: (() => Promise<void>)[], n: number): Promise<void> {
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(Math.max(1, n), jobs.length) }, async () => {
+    while (i < jobs.length) await jobs[i++]();
+  }));
+}
+
+/**
+ * What to search. The input's own "queries" are searched exactly as written, each as one
+ * quoted phrase: a live test (2 Nov 2026) returned posts that all contained the phrase.
+ * Otherwise the planner's keyword sets, minus its in-house "hiring <job title>" sets
+ * when HIRING_LEADS=off (they only ever bring job adverts).
+ */
+export function searchQueries(spec: InputSpec, plan: Plan, hiringLeads: boolean): string[] {
+  const own = (spec.queries ?? []).map((q) => q.replace(/"/g, '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  if (own.length) return [...new Set(own.map((q) => `"${q}"`))];
+  if (hiringLeads) return plan.queries;
+  const jobs = new Set((plan.roles ?? []).map((r) => `hiring ${r}`.toLowerCase()));
+  return plan.queries.filter((q) => !jobs.has(keywordSetsOf([q])[0].toLowerCase()));
+}
+
+// Verdicts an earlier version of the rules may have got wrong. A clear wrong_location stays.
+const REJUDGE = new Set(['self_promo', 'off_topic', 'not_buyer', 'low_score', 'unknown_location', 'weak_location', 'unclassified', 'job_board', 'pre_job', 'pre_seller', 'pre_training']);
+
+/** A stored post turned back into a Post, its author's location rebuilt from the evidence. */
+export function postFromRec(r: PostRec): Post {
+  const ev = r.location_evidence ?? '';
+  const vote = (source: string) => ev.match(new RegExp(`${source}:([A-Z]{2})\\(`))?.[1] ?? null;
+  // Posts stored before indexGeo existed carry "index_geo:WWW", which is the United States.
+  const indexVote = vote('index_geo') ?? (/index_geo:WWW/.test(ev) ? 'US' : null);
+  const hq = vote('company_hq');
+  const parts = r.author_name.split(/\s+/).filter(Boolean);
+  return {
+    id: r.post_id,
+    url: r.post_url,
+    postedAt: r.posted_at,
+    text: r.text,
+    query: r.query,
+    author: {
+      type: r.author_type === 'company' ? 'company' : 'profile',
+      name: r.author_name,
+      url: r.author_url,
+      headline: r.headline,
+      firstName: parts[0] ?? null,
+      lastName: parts.slice(1).join(' ') || null,
+      about: null,
+      website: null,
+      countryCode: vote('profile'),
+      city: null,
+      locationText: null,
+      companyName: r.company,
+      offices: hq ? [{ country: hq, city: null, hq: true }] : [],
+      indexCountry: indexVote,
+      // Its profile was bought before when the evidence shows a profile or company location.
+      profiled: /(^|\s)(profile|company_hq|company_office):/.test(ev),
+    },
+  };
+}
