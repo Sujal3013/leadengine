@@ -75,7 +75,7 @@ export function loadConfig() {
       // hiring = a company hiring in-house for this work; pain = an owner describing the problem.
       hiringLeads: (process.env.HIRING_LEADS ?? 'on') !== 'off',
       painLeads: (process.env.PAIN_LEADS ?? 'on') !== 'off',
-      postedLimit: process.env.DISCOVERY_POSTED_LIMIT ?? '24h',   // how far back to search: 24h | week | month (owner, 3 Dec 2026: 24h)
+      postedLimit: process.env.DISCOVERY_POSTED_LIMIT ?? '48h',   // how far back to search: 24h | 48h (any Nh) | week | month (owner, 12 Dec 2026: 24-48 h)
       // When the author's profile (location, company) is bought. with_post: with every post
       // ($0.002 post + $0.002 profile). after_gate: posts come without it ($0.002), the AI judges
       // them, and only authors whose post passed are looked up ($0.004 each, profile or company).
@@ -97,8 +97,8 @@ export function loadConfig() {
       // The owner's rules (3 Dec 2026): a lead is a post at most this many days old (older posts
       // are recorded as too_old, without an AI call, and older leads leave the Leads tab), and
       // recruiters' / job pages' posts are secondary leads after the buyers' own asks.
-      // 7 on 3 Dec, then 1 the same day: the owner wants the last 24 hours only.
-      leadMaxAgeDays: num('LEAD_MAX_AGE_DAYS', 1),
+      // 7 on 3 Dec, then 1 the same day, then 2 on 12 Dec: the owner wants posts 24-48 hours old at most.
+      leadMaxAgeDays: num('LEAD_MAX_AGE_DAYS', 2),
       // The team works remotely from India in English and Hindi (owner, 3 Dec 2026): a post that
       // wants a provider in a given place (based there, local, on-site) or one that speaks another
       // language is not a lead. OK_LANGUAGES = the languages a post may require.
@@ -108,6 +108,9 @@ export function loadConfig() {
       // Legal but high-risk sectors (forex / CFD / crypto / futures trading, nutra / COD supplements):
       // kept unless HIGH_RISK=drop. The AI first called a forex broker "gambling-adjacent" (3 Dec 2026).
       dropHighRisk: (process.env.HIGH_RISK ?? 'keep') === 'drop',
+      // Where the team is: a post that wants its provider in this country can be served
+      // (India became a target market on 12 Dec 2026, and the team works from India).
+      homeCountry: (process.env.HOME_COUNTRY ?? 'IN').trim().toUpperCase(),
       okLanguages: (process.env.OK_LANGUAGES ?? 'en,hi').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
       jobBoardLeads: (process.env.JOB_BOARD_LEADS ?? 'on') !== 'off',
       // Buyer-intent points (discovery/intent.ts, 0-19): 12+ hot, 8-11 strong, 5-7 review.

@@ -1,7 +1,8 @@
 #!/bin/bash
-# Daily lead run: LinkedIn posts (last 24h) + LinkedIn Jobs (last 24h), worldwide except
-# India, Pakistan, Bangladesh, Sri Lanka. Leads and everything filtered out go to the
-# Google Sheet. Run by launchd (install with: bash scripts/ops/install-daily.sh), or by hand:
+# Daily lead run on the Mac: LinkedIn posts (last 48h) + LinkedIn Jobs (last 48h), worldwide except
+# the input's exclude_locations (Pakistan, Bangladesh, Sri Lanka since 12 Dec 2026). Leads and everything
+# filtered out go to the Google Sheet. On the server, scripts/ops/run.sh replaces this (13 Dec 2026):
+# never run both against the same data. Run by launchd (install with: bash scripts/ops/install-daily.sh), or by hand:
 #   bash scripts/ops/daily.sh
 #
 # Works from wherever the project folder is: the old version had /Users/hari/leadengine and
@@ -49,8 +50,8 @@ step() {  # step <name> <command...>: run it, remember a failure, go on with the
       # step and the jobs step through a file; what does not fit waits for the next run.
       export APIFY_RUN_BUDGET_USD="${APIFY_RUN_BUDGET_USD:-2}"
       export APIFY_RUN_BUDGET_FILE="output/run-budget-$(date +%F-%H%M%S).json"
-      step posts env DISCOVERY_POSTED_LIMIT=24h DISCOVERY_GLOBAL_MAX_POSTS=50 ENRICH_PAID=off node src/cli.ts run inputs/meta-ads-buyers.json --once
-      step jobs node src/jobs/run.ts r86400
+      step posts env DISCOVERY_POSTED_LIMIT=48h DISCOVERY_GLOBAL_MAX_POSTS=50 ENRICH_PAID=off node src/cli.ts run inputs/meta-ads-buyers.json --once
+      step jobs node src/jobs/run.ts r172800
       echo "== $(date) Apify spent this run: $(cat "$APIFY_RUN_BUDGET_FILE" 2>/dev/null)"
     fi
   fi

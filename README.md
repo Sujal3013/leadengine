@@ -35,9 +35,10 @@ It replaces `~/leadmachine` (the old bash tool), which stays as it was, as a ref
 14. [Plan A vs Plan B, and money guards](#plan-a-vs-plan-b-and-money-guards)
 15. [CLI](#cli)
 16. [LinkedIn Jobs](#linkedin-jobs)
-17. [Daily run](#daily-run)
-18. [Tests](#tests)
-19. [Adding a new source](#adding-a-new-source)
+17. [Server run (production)](#server-run-production-13-dec-2026)
+18. [Daily run (Mac)](#daily-run)
+19. [Tests](#tests)
+20. [Adding a new source](#adding-a-new-source)
 
 ---
 
@@ -974,7 +975,8 @@ Retry counts, backoff, poll schedule, circuit breaker and the done score are in
 | `node src/cli.ts show <input.json \| file.xlsx> <lead_id>` | best email + phone, why the field closed, and everything tried |
 | `node src/cli.ts list` | every workbook in `output/`: its service, keywords, locations, number of leads and runs |
 | `node src/cli.ts sheet-setup` | makes `SHEET_SECRET` and `output/sheet-webapp.gs` for the Google Sheet ([setup](#google-sheet-copy)) |
-| `node src/cli.ts sync [input.json \| file.xlsx]` | pushes every workbook (or one) to the Google Sheet and prints the new row numbers. `run` does this by itself when `SHEET_WEBAPP_URL` is set |
+| `node src/cli.ts sync [input.json \| file.xlsx]` | first fills the Google Sheet's local copy, `output/google-sheet-copy.xlsx` (same tabs and columns, every row on every sync, no network: the rows are there even when the Sheet cannot be written), then writes the leads to the database (`DATABASE_URL`, table `leads`: every workbook's leads plus the LinkedIn job leads), then pushes every workbook (or one) and the job leads to the Google Sheet and prints the new row numbers. Only new or changed Sheet rows are sent (`output/sheet-sent.json`), job rows included, so rows a failed call left out arrive on the next sync; `--full` sends every row again; `--no-db` / `--no-sheet` leave one out. Any failure (copy, database or Sheet) ends with exit 1. `run` does this by itself unless `--no-sync` |
+| `node src/cli.ts db-setup` | creates or updates the database's `leads` table (new columns are added, nothing is dropped) and prints its row count |
 
 Errors are printed as one line starting with `error:` (for example a missing input file, or
 the workbook being open in Excel).
@@ -1007,9 +1009,43 @@ judged again are marked "Unreviewed - check by hand". Each mark is sent once.
 
 Jobs do not go through the engine: no Spend tab, no daily cap, no enrichment.
 
+## Server run (production, 13 Dec 2026)
+
+The job is `scripts/ops/run.sh`, started twice a day (09:30 and 21:30 IST), either by the
+systemd timer in `deploy/` on a server or by the GitHub Actions workflow `.github/workflows/leads.yml`
+(13 Dec 2026; never both). Setup, keys, moving the data and everyday commands:
+[docs/handover/DEPLOY.md](docs/handover/DEPLOY.md). One run:
+
+1. `scripts/ops/apify-usage.ts`: at the monthly limit the paid steps are skipped, the sync still runs
+2. posts of the last 12 hours (`RUN_WINDOW_HOURS`; the owner's frame, 13 Dec 2026). The runs are
+   12 hours apart, so every hour is searched once; a fixed 48 h window would buy most posts three or four times.
+   A late run, or one after a failed run, reaches back to the last successful run (`RUN_CATCH_UP`, at most 48 h)
+3. LinkedIn Jobs of the same 12 hours (`RUN_JOBS`)
+4. `node src/cli.ts sync`: the Sheet's local copy `output/google-sheet-copy.xlsx` first, then the database, then the Google Sheet. A failure of any of them fails the step, so it is tried again after 15 min (free) and alerts if that fails too
+5. a failed step is tried once more after 15 minutes, only that step plus the sync; the run fails only if the retry fails too.
+   The retry reaches back to the same start of the window and shares the run's Apify budget
+6. healthchecks.io pings (`HEALTHCHECK_URL`); one log per run in `output/logs/`
+
+| Setting | Default | What it does |
+|---|---|---|
+| `DATABASE_URL` | empty | Postgres URL for the `leads` table (Supabase: add `?sslmode=require`). Empty = no database sync |
+| `HEALTHCHECK_URL` | empty | healthchecks.io ping URL: start / success / fail with the log's end |
+| `RUN_INPUT` | `inputs/meta-ads-buyers.json` | the search file the server runs |
+| `RUN_WINDOW_HOURS` | 12 | posts and jobs of the last N hours in every run |
+| `RUN_CATCH_UP` | on | posts and jobs each remember when their last successful run started (`output/.window-posts`, `.window-jobs`). A run that starts late, or follows a failed or skipped run, searches back to that moment instead (whole hours for posts; 5 min late still counts as on time). `off` = always exactly `RUN_WINDOW_HOURS` |
+| `RUN_WINDOW_MAX_HOURS` | 48 | catch-up never reaches further back than this (the oldest a lead may be). The run's Apify budget still caps a long catch-up |
+| `RUN_CONSOLE` | full | `steps` = only the `== ` step lines on screen; the log file keeps everything. GitHub Actions uses `steps`: a public repo's run console can be read by anyone |
+| `RUN_JOBS` | on | `off` = posts only |
+| `RUN_RETRIES`, `RUN_RETRY_DELAY_MIN` | 1, 15 | a failed step is tried again this many times, after this many minutes. First try + retry together stay within `APIFY_RUN_BUDGET_USD`; a retried search is billed again by Apify for the posts it returns, but saved posts are not judged by the AI again |
+
+The database holds the leads only, one row per `lead_key` (post URL, or job id for job leads):
+source, category (buyer / agency_partnership / job_board / job / manual), priority, name, headline,
+company, country, profile and company links, post link, emails, phones, need, why, first DM, post
+text, posted and found times. The pipeline writes only these columns and never deletes a row.
+
 ## Daily run
 
-`scripts/ops/daily.sh` runs, in order: `scripts/ops/apify-usage.ts` (this month's Apify spend vs the
+The Mac's launchd job (before the server). `scripts/ops/daily.sh` runs, in order: `scripts/ops/apify-usage.ts` (this month's Apify spend vs the
 account's limit), the post search for the last 24 hours (`inputs/meta-ads-buyers.json --once
 --no-enrich`), then the jobs for the last 24 hours. Output: `output/daily-YYYY-MM-DD.log`.
 

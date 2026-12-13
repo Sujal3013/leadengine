@@ -39,6 +39,7 @@ export const GateSchema = z.object({
     'on-site, hybrid or in person, or to live in a certain time zone. false when remote work from anywhere is fine, or when the place ' +
     'named is only where the CLIENT\'s business or market is ("our Dubai store", "campaigns for the Saudi market")'),
   required_place: z.string().nullable().describe('the place the provider must be in, in a few words, when local_provider_required; else null'),
+  required_country: z.string().nullable().describe('ISO alpha-2 country of required_place when it is one country (e.g. "IN" for "an agency in Gurgaon"); null for a region or several countries, or when nothing is required'),
   languages_required: z.array(z.string()).describe(
     'ISO 639-1 codes of the languages the provider MUST speak or write ("Arabic-speaking", "fluent Spanish", "native German", ' +
     '"Bahasa required"); empty when none is required. Include "en" only when English is explicitly required'),
@@ -109,7 +110,7 @@ checks: answer each one strictly from the post and headline; when unsure, false.
 lead_type: an agency asking for a media buyer to serve its clients is agency_partnership, not brand_buyer.
 The seller wants freelance, project or agency work, never a job: hire_type is employee_permanent or employee_contract whenever someone would join the team as an employee, whatever words the post uses ("hiring", "position", "role").
 The seller never takes gambling (casino, betting, iGaming, sweepstakes) or illegal work: set restricted_business from the business the ads are for, also when the post only says "gambling" in its title or names gambling among an agency's client sectors. Forex, CFD, crypto or futures trading and nutra / COD supplements are high_risk, never gambling or illegal unless the post shows fraud.
-The seller works remotely, in English and Hindi. local_provider_required is about where the PROVIDER must be ("agency based in Cairo", "on-site in Dubai", "LATAM only"), not where the client's business or market is ("our Dubai store", "ads for the Saudi market" are fine). languages_required lists only languages the provider must use ("Arabic-speaking media buyer"); the language the post is written in is not a requirement.
+The seller works remotely from India, in English and Hindi. local_provider_required is about where the PROVIDER must be ("agency based in Cairo", "on-site in Dubai", "LATAM only"), not where the client's business or market is ("our Dubai store", "ads for the Saudi market" are fine). languages_required lists only languages the provider must use ("Arabic-speaking media buyer"); the language the post is written in is not a requirement.
 first_dm: write it as the specialist would, warm and specific, e.g. "Congrats on the upcoming launch of the candle store. Are you planning to start with Instagram or Facebook first?"`;
 
 export async function classify(llm: Llm, post: Post, service: string, phrases: string[], terms: string[], model: string, sellerHints: string[] = [], roles: string[] = [], pains: string[] = []): Promise<{ data: GateResult; usd: number }> {

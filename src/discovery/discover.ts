@@ -22,7 +22,7 @@ import type { RunBudget } from '../shared/budget.ts';
 import { isLinkService } from '../shared/extract.ts';
 import type { LeadRec, PostRec, Store } from '../storage/store.ts';
 import type { InputSpec } from '../storage/workbook.ts';
-import { activityId, dedupeKey, normUrl, type FetchIndexPosts, type FetchLatestPosts, type FetchPosts, type FetchProfiles, type Post } from './apify.ts';
+import { activityId, authorPage, dedupeKey, normUrl, type FetchIndexPosts, type FetchLatestPosts, type FetchPosts, type FetchProfiles, type Post } from './apify.ts';
 import { classify, type GateResult } from './gate.ts';
 import { prefilter, score } from './intent.ts';
 import type { Llm } from './llm.ts';
@@ -225,8 +225,9 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
     const affordable = d.budget ? Math.floor((d.budget.left() + 1e-9) / dc.profileUsd) : Infinity;
     const asked = new Set([...byUrl.keys()].slice(0, affordable));
     const authors = [...byUrl].filter(([k]) => asked.has(k)).map(([, a]) => a);
-    const people = authors.filter((a) => a.type === 'profile').map((a) => a.url);
-    const companies = authors.filter((a) => a.type === 'company').map((a) => a.url);
+    // The page itself, not ".../posts": stored posts from before 12 Dec still carry the sub-page.
+    const people = authors.filter((a) => a.type === 'profile').map((a) => authorPage(a.url));
+    const companies = authors.filter((a) => a.type === 'company').map((a) => authorPage(a.url));
     if (asked.size < byUrl.size) log(`Apify run budget: ${byUrl.size - asked.size} author lookups left for the next run`);
     try {
       const got = authors.length ? await d.fetchProfiles(people, companies) : new Map();
@@ -455,7 +456,8 @@ export function contentVerdict(dc: Config['discovery'], g: GateResult): string |
     : !dc.hiringLeads && g.author_role === 'job_board_or_recruiter' && !FREELANCE.has(g.hire_type) ? 'permanent_job'
     // The team works remotely from India, in English and Hindi (owner, 3 Dec 2026): "an agency
     // BASED IN CAIRO", on-site roles and "Arabic-speaking" asks cannot be served.
-    : g.local_provider_required ? 'local_only'
+    // A provider required in the team's own country (India) can be served.
+    : g.local_provider_required && (g.required_country ?? '').trim().toUpperCase() !== dc.homeCountry ? 'local_only'
     : otherLanguage(g.languages_required, dc.okLanguages) ? 'language_required'
     // Recruiters and job pages: secondary leads (a company needs the work), still checked for
     // location below; a plain drop when JOB_BOARD_LEADS=off.

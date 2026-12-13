@@ -43,14 +43,21 @@ const sheet = (name: string, header: string[], rows: Record<string, unknown>[], 
 const runPostUrls = new Set(posts.filter((p) => p.lead_id).map((p) => p.post_url));
 const leadRows = t.leads.filter((l) => runPostUrls.has(l.post_url ?? '')).map((l) => leadView(l, t, idx, now))
   .sort((a, b) => Number(a.age_days ?? 99) - Number(b.age_days ?? 99));
-const viewRow = (v: Record<string, unknown>) => Object.fromEntries(LEADS_VIEW.map((c) => [c.h, v[c.k]]));
-const leadHeader = ['Priority', 'Post Age (days)', 'Tier', 'Name', 'Company Name', 'Country', 'Looking For', 'Lead Type', 'Intent Points', 'Email(s)', 'Phone Number(s)', 'LinkedIn Post Link', 'Why', 'First DM', 'Content', 'Last LinkedIn Post Link'];
-const leadWidths = { Content: 60, Why: 45, 'First DM': 45, 'LinkedIn Post Link': 40, 'Last LinkedIn Post Link': 30, Name: 22, 'Company Name': 22 };
+// First email + LinkedIn drafts (scripts/ops/drafts.ts), by lead key: shown next to each lead.
+const drafts: Record<string, any> = await readFile('output/drafts.json', 'utf8').then(JSON.parse).catch(() => ({}));
+const DRAFT_COLS = ['Email Subject', 'Email Draft', 'LinkedIn Note', 'LinkedIn DM'];
+const withDrafts = (row: Record<string, unknown>, key: string): Record<string, unknown> => {
+  const d = drafts[key];
+  return d ? { ...row, 'Email Subject': d.email_subject, 'Email Draft': d.email_body, 'LinkedIn Note': d.linkedin_note, 'LinkedIn DM': d.linkedin_dm } : row;
+};
+const viewRow = (v: Record<string, unknown>) => withDrafts(Object.fromEntries(LEADS_VIEW.map((c) => [c.h, v[c.k]])), String(v.post_url ?? ''));
+const leadHeader = ['Priority', 'Post Age (days)', 'Tier', 'Name', 'Company Name', 'Country', 'Looking For', 'Lead Type', 'Intent Points', 'Email(s)', 'Phone Number(s)', 'LinkedIn Post Link', ...DRAFT_COLS, 'Why', 'First DM', 'Content', 'Last LinkedIn Post Link'];
+const leadWidths = { Content: 60, Why: 45, 'First DM': 45, 'LinkedIn Post Link': 40, 'Last LinkedIn Post Link': 30, Name: 22, 'Company Name': 22, 'Email Subject': 30, 'Email Draft': 60, 'LinkedIn Note': 45, 'LinkedIn DM': 50 };
 const buyers = leadRows.filter((v) => v.priority !== '2 - Job board').map(viewRow);
 const boards = leadRows.filter((v) => v.priority === '2 - Job board').map(viewRow);
 
-const jobKeeps = jobs.filter((j) => j.verdict === 'keep' && j.row).map((j) => j.row!);
-const jobHeader = jobKeeps.length ? Object.keys(jobKeeps[0]).filter((h) => h !== 'Status' && h !== 'Added On') : ['Job Title'];
+const jobKeeps = jobs.filter((j) => j.verdict === 'keep' && j.row).map((j) => withDrafts(j.row!, j.id));
+const jobHeader = jobKeeps.length ? [...Object.keys(jobs.find((j) => j.verdict === 'keep' && j.row)!.row!).filter((h) => h !== 'Status' && h !== 'Added On'), ...DRAFT_COLS] : ['Job Title'];
 
 const droppedPosts = posts.filter((p) => !p.lead_id).map((p) => ({
   'Dropped Because': DROPPED_BECAUSE[p.verdict] ?? p.verdict, Verdict: p.verdict, 'Posted At': String(p.posted_at).slice(0, 10),
@@ -83,7 +90,7 @@ s.getRow(1).font = { bold: true };
 
 sheet('Buyer Leads', leadHeader, buyers, leadWidths);
 sheet('Job Board Leads', leadHeader, boards, leadWidths);
-sheet('LinkedIn Job Leads', jobHeader, jobKeeps, { 'Job Title': 34, Need: 40, 'First DM': 45, 'Job Link': 35, 'Who To DM': 28 });
+sheet('LinkedIn Job Leads', jobHeader, jobKeeps, { 'Job Title': 34, Need: 40, 'First DM': 45, 'Job Link': 35, 'Who To DM': 28, 'Email Subject': 30, 'Email Draft': 60, 'LinkedIn Note': 45, 'LinkedIn DM': 50 });
 sheet('Dropped Posts', Object.keys(droppedPosts[0] ?? { 'Dropped Because': '' }), droppedPosts, { 'Dropped Because': 34, Reason: 45, 'Post Text': 60, 'Post URL': 35 });
 sheet('Dropped Jobs', Object.keys(droppedJobs[0] ?? { 'Dropped Because': '' }), droppedJobs, { 'Dropped Because': 34, 'AI Read': 40, 'Job Title': 34, 'Job Link': 35 });
 await wb.xlsx.writeFile(out);

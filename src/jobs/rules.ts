@@ -40,6 +40,7 @@ export const JobSchema = z.object({
   local_only: z.boolean().describe(
     'true when the person must be in a given place: on-site, hybrid or in-office work, "must live in / be based in" a city, country ' +
     'or region, "remote but only from X", or a required time zone of residence. false when the job is remote from anywhere'),
+  required_country: z.string().nullable().describe('ISO alpha-2 country the person must be in, when local_only and it is one country; else null'),
   languages_required: z.array(z.string()).describe(
     'ISO 639-1 codes of the languages the person MUST speak or write; a job written in a language other than English requires it. ' +
     'Empty when none is required'),
@@ -82,7 +83,7 @@ export function jobUserText(j: any): string {
   return `Title: ${j.title}\nCompany: ${j.companyName}\nLocation: ${j.location}\nType label: ${j.employmentType}\n\n${String(j.descriptionText ?? '').slice(0, 5000)}`;
 }
 
-export function jobVerdict(g: JobRead, excluded: string[], okLanguages: string[] = ['en', 'hi'], allowMixedGambling = false, dropHighRisk = false): string {
+export function jobVerdict(g: JobRead, excluded: string[], okLanguages: string[] = ['en', 'hi'], allowMixedGambling = false, dropHighRisk = false, homeCountry = 'IN'): string {
   const cc = g.company_country?.trim().toUpperCase() ?? null;
   const lang = [...(g.languages_required ?? []), g.language].map((l) => String(l ?? '').trim().toLowerCase().slice(0, 2)).filter(Boolean);
   const r = g.restricted_business;
@@ -98,7 +99,8 @@ export function jobVerdict(g: JobRead, excluded: string[], okLanguages: string[]
     // The team works remotely from India in English and Hindi (owner, 3 Dec 2026): on-site,
     // hybrid and "based in X" jobs, and jobs in or requiring another language, are not leads.
     // 27 Nov–3 Dec: 12 of 38 kept jobs were not remote, 11 were in Portuguese or Spanish.
-    : g.local_only ? 'local_only'
+    // A job that must be done from the team's own country (India) can be served.
+    : g.local_only && (g.required_country ?? '').trim().toUpperCase() !== homeCountry ? 'local_only'
     : lang.some((l) => !okLanguages.includes(l)) ? 'language_required'
     // The AI also flags ordinary part-time roles (PPC Kingdom, "Paid Media Specialist - Part-Time",
     // 27 Nov): only a contract-type job is dropped on this flag.

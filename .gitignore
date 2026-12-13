@@ -1,6 +1,24 @@
 node_modules/
 # lead data: names, emails, phone numbers
 output/
+# keys: only in .env (and GitHub Secrets); .env.example is the empty template
 .env
+.env.*
+!.env.example
 *.lock
 .DS_Store
+# GitHub Actions run state (encrypted, scripts/ops/gh-state.sh)
+.state/
+# Claude Code's per-machine settings
+.claude/settings.local.json
+
+# The repo is public (owner, 13 Dec 2026). These docs name real leads (people found on LinkedIn),
+# carry the owner's email addresses and the Google Sheet's link, or are the client's private
+# papers: they stay on the Mac and are never pushed. They were in the first commit (3 Dec 2026),
+# so that commit still shows them until the history is rewritten or the repo is made private.
+docs/KNOWLEDGE_BASE.md
+docs/handover/CURRENT_STATUS.md
+docs/handover/NEXT_STEPS.md
+docs/handover/CONVERSATION_HISTORY.md
+docs/handover/team-playbook/
+docs/reference/

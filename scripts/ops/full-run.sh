@@ -1,7 +1,7 @@
 #!/bin/bash
 # One complete run into a NEW workbook, with one Apify budget for all of it, and a results file:
 #   bash scripts/ops/full-run.sh [budget_usd] [posts_window] [jobs_window]
-#   defaults: 2  24h  r86400   (the owner's rules, 3 Dec 2026: leads from the last 24 hours, $2 a run)
+#   defaults: 2  48h  r172800   (the owner's rules, 12 Dec 2026: posts 24-48 hours old at most, $2 a run)
 # Writes output/run-<date>/ (the workbook), output/leads-<date>.xlsx (the results) and a log.
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"  # this file is scripts/ops/full-run.sh
 cd "$DIR" || exit 1
@@ -11,8 +11,8 @@ OUT="output/run-$STAMP"
 mkdir -p "$OUT"
 export APIFY_RUN_BUDGET_USD="${1:-2}"
 export APIFY_RUN_BUDGET_FILE="$OUT/run-budget.json"
-POSTS_WINDOW="${2:-24h}"
-JOBS_WINDOW="${3:-r86400}"
+POSTS_WINDOW="${2:-48h}"
+JOBS_WINDOW="${3:-r172800}"
 SINCE="$(date -u +%Y-%m-%dT%H:%M:%S)"
 LOG="$OUT/run.log"
 {

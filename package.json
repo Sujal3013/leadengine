@@ -17,12 +17,15 @@
     "sync": "node src/cli.ts sync",
     "usage": "node scripts/ops/apify-usage.ts",
     "daily": "bash scripts/ops/daily.sh",
+    "prod": "bash scripts/ops/run.sh",
+    "db-setup": "node src/cli.ts db-setup",
     "scorecard": "node scripts/analysis/scorecard.ts output/looking-for-a-meta-ads-freelan_any_91a557c2.xlsx"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.3.0",
     "exceljs": "^4.4.0",
     "libphonenumber-js": "^1.13.15",
+    "postgres": "^3.4.11",
     "zod": "^4.6.7"
   },
   "devDependencies": {

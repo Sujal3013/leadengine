@@ -82,7 +82,7 @@ class FakeLlm implements Llm {
       is_english: true, is_buyer: !jobBoard && !seller, self_promo: seller, fulltime_job: hiring, other_platform_only: text.includes('linkedin ads only'),
       post_kind: text.includes('5 tips') ? 'tips_or_opinion' : jobBoard || hiring ? 'job_ad' : seller ? 'self_promotion' : 'request',
       large_company: text.includes('dentsu'), employment_contract: text.includes('12-month contract'),
-      local_provider_required: text.includes('based in cairo'), required_place: text.includes('based in cairo') ? 'Cairo' : null,
+      local_provider_required: text.includes('based in cairo'), required_place: text.includes('based in cairo') ? 'Cairo' : null, required_country: text.includes('based in cairo') ? 'EG' : null,
       languages_required: text.includes('arabic-speaking') ? ['ar'] : [],
       restricted_business: text.includes('casino') ? 'gambling' : 'none',
       hire_type: hiring ? 'employee_permanent' : jobBoard ? 'unclear' : text.includes('freelancer') ? 'freelance_or_project' : 'agency_or_partner',
@@ -328,18 +328,18 @@ test('a job post saying "we offer" is not thrown away as a seller before the AI 
 
 test('the UAE index: normalised, placed by its geo, and not judged twice when another source has the same post', async () => {
   const raw = {
-    postKey: 'urn:li:share:1', text: ' Can anyone recommend a facebook ads freelancer?', author: 'Renee Francis',
-    authorUrl: 'https://ae.linkedin.com/in/renee-francis-7480a233', authorType: 'person', createdAt: '2026-10-27T17:54:43+00:00', geo: 'ae',
-    postUrl: 'https://www.linkedin.com/posts/renee-francis-7480a233_x-activity-7520676907974287360-5Ub_?trk=x',
+    postKey: 'urn:li:share:1', text: ' Can anyone recommend a facebook ads freelancer?', author: 'Test Person',
+    authorUrl: 'https://ae.linkedin.com/in/test-person-0000aaaa', authorType: 'person', createdAt: '2026-10-27T17:54:43+00:00', geo: 'ae',
+    postUrl: 'https://www.linkedin.com/posts/test-person-0000aaaa_x-activity-7500000000000000001-5Ub_?trk=x',
   };
   const p = normalizeIndexPost(raw, 'q')!;
-  assert.equal(p.author.url, 'https://www.linkedin.com/in/renee-francis-7480a233');
-  assert.equal(p.id, '7520676907974287360');
-  assert.deepEqual([p.author.firstName, p.author.lastName, p.author.indexCountry], ['Renee', 'Francis', 'AE']);
+  assert.equal(p.author.url, 'https://www.linkedin.com/in/test-person-0000aaaa');
+  assert.equal(p.id, '7500000000000000001');
+  assert.deepEqual([p.author.firstName, p.author.lastName, p.author.indexCountry], ['Test', 'Person', 'AE']);
   assert.equal(normalizeIndexPost({ ...raw, authorUrl: null }, 'q'), null, 'no author, no lead');
 
   // The same post found by the main search too (different id, same activity number).
-  const same = rawPost('9001', { name: 'Renee Francis', text: raw.text });
+  const same = rawPost('9001', { name: 'Test Person', text: raw.text });
   same.linkedinUrl = raw.postUrl.split('?')[0];
   const llm = new FakeLlm();
   const store = new PlanStore();

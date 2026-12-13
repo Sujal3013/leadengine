@@ -8,11 +8,19 @@
 //        --no-fetch                    search nothing new; only finish posts waiting for their
 //                                      author's profile (needs_profile)
 //        --no-enrich                   find and judge posts only: no email / phone lookups (no BetterContact / FullEnrich cost)
+//        --no-sync                     do not write the database / Google Sheet at the end (scripts/ops/run.sh syncs once, after the jobs step)
 //   status <input.json | file.xlsx>    counts per field and state, spend
 //   show <input.json | file.xlsx> <id> best email + phone for one lead, and what was tried
 //   list                               every workbook in output/ and the search it belongs to
 //   sheet-setup                        make the Google Sheet script (output/sheet-webapp.gs) + its secret
-//   sync [input.json | file.xlsx]      push every workbook (or one) to the Google Sheet; `run` does this itself
+//   sync [input.json | file.xlsx]      every workbook (or one) and the job leads to the Sheet's local copy
+//                                      (output/google-sheet-copy.xlsx, always), the database (DATABASE_URL)
+//                                      and the Google Sheet; `run` does this itself
+//        --full                        send every Sheet row again, not only new / changed ones
+//        --no-db | --no-sheet          leave one of the two out (the local copy is always written)
+//        --no-jobs                     no job rows to the Google Sheet (the Mac's job history was never
+//                                      recorded as sent: a full sync there would add ~4,000 old rows)
+//   db-setup                           create / update the database's leads table and say how many rows it has
 //
 // Same service + keywords + locations -> same workbook (appended). New ones -> new workbook.
 import { randomBytes } from 'node:crypto';
@@ -25,7 +33,10 @@ import { RunBudget } from './shared/budget.ts';
 import { discover } from './discovery/discover.ts';
 import { ClaudeLlm } from './discovery/llm.ts';
 import { addLead, nextDueAt, tick } from './enrichment/engine.ts';
-import { searchLabel, syncWorkbook, type SheetConfig } from './sheet/gsheet.ts';
+import { jobLeadRows, PgLeadsDb, postLeadRows, syncLeadsDb, type LeadRow } from './db/leads-db.ts';
+import { marksToSend, type JobsState } from './jobs/rules.ts';
+import { SHEET_COPY, SheetCopy } from './sheet/copy.ts';
+import { AGENCY_TAB, headersOf, JOB_BOARD_TAB, JOB_KEEP, JOB_KEY, JOBS_FILTERED_TAB, JOBS_TAB, jobRows, LEAD_HEADERS, LEAD_KEEP, POST_HEADERS, POST_KEEP, searchLabel, SENT_FILE, SentLog, stamp, syncJobs, syncWorkbook, workbookRows, type SheetConfig } from './sheet/gsheet.ts';
 import { leadViews } from './enrichment/report.ts';
 import { resolveWorkbook, validateSpec, type InputSpec } from './storage/workbook.ts';
 import { XlsxStore } from './storage/xlsx.ts';
@@ -81,20 +92,114 @@ function sheetConfig(): SheetConfig | null {
 
 async function workbooks(): Promise<string[]> {
   try {
-    return (await readdir(OUTPUT)).filter((f) => f.endsWith('.xlsx') && !f.startsWith('~$') && !f.startsWith('.')).sort().map((f) => join(OUTPUT, f));
+    // The Sheet's local copy is not a search workbook.
+    return (await readdir(OUTPUT)).filter((f) => f.endsWith('.xlsx') && f !== SHEET_COPY && !f.startsWith('~$') && !f.startsWith('.')).sort().map((f) => join(OUTPUT, f));
   } catch { return []; }
 }
 
-/** Push workbooks to the Google Sheet and say where the new rows are. */
-async function syncSheet(cfg: SheetConfig, paths: string[]): Promise<void> {
+// LinkedIn job leads live next to the workbooks, written by src/jobs/run.ts.
+const JOBS_STATE = 'output/jobs-leads.json';
+const readJobs = (): Promise<JobsState> => readFile(JOBS_STATE, 'utf8').then(JSON.parse).catch(() => ({ jobs: {} }));
+const label = (store: XlsxStore, path: string) => searchLabel(store.savedInputs, path.split('/').pop()!.replace(/\.xlsx$/, ''));
+
+/** Push workbooks and job leads to the Google Sheet and say where the new rows are. Only new / changed rows go, unless `full`. */
+async function syncSheet(cfg: SheetConfig, paths: string[], full = false, jobs = true): Promise<void> {
+  const sent = await SentLog.load(join(OUTPUT, SENT_FILE), full);
   for (const [i, path] of paths.entries()) {
     const store = new XlsxStore({ path });
     const t = await store.load();
-    const search = searchLabel(store.savedInputs, path.split('/').pop()!.replace(/\.xlsx$/, ''));
-    const r = await syncWorkbook(cfg, t, search, { first: i === 0 });
+    const search = label(store, path);
+    const r = await syncWorkbook(cfg, t, search, { first: i === 0, sent });
     console.log(`google sheet <- ${search}: Leads ${r.newLeads} new${r.leadRows ? ` (rows ${r.leadRows})` : ''}, ${r.updatedLeads} updated | Posts ${r.newPosts} new${r.postRows ? ` (rows ${r.postRows})` : ''}`);
   }
+  // Job rows go here too (not only from the jobs step), so the ones a failed Sheet call left out arrive now.
+  if (jobs) {
+    const j = await syncJobs(cfg, await readJobs(), sent);
+    console.log(`google sheet <- jobs: "${JOBS_TAB}" ${j.keeps} new, "${JOBS_FILTERED_TAB}" ${j.filtered} new`);
+  } else console.log('google sheet: job rows left out (--no-jobs)');
   console.log('google sheet: new rows are at the bottom of each tab, highlighted yellow; the "Sync Log" tab lists the row numbers of every sync');
+}
+
+const COPY_LOG = ['Synced At', 'New Leads', 'New Posts', 'New Job Leads', 'New Filtered Jobs', 'Updated Rows', 'Workbooks'];
+
+/**
+ * Every row of every workbook and every job into output/google-sheet-copy.xlsx (src/sheet/copy.ts):
+ * the same tabs as the Google Sheet, filled whatever happens to the Google call.
+ */
+async function syncCopy(paths: string[]): Promise<void> {
+  const now = new Date();
+  const copy = await SheetCopy.open(join(OUTPUT, SHEET_COPY));
+  const n = { leads: 0, posts: 0, jobs: 0, filtered: 0, updated: 0 };
+  const put = (tab: string, key: string, headers: string[], rows: Record<string, unknown>[], keep: string[]) => {
+    const r = copy.upsert(tab, key, headers, rows, keep);
+    n.updated += r.updated;
+    return r.added;
+  };
+  for (const path of paths) {
+    const store = new XlsxStore({ path });
+    const w = workbookRows(await store.load(), label(store, path), now, 'found');
+    n.leads += put('Leads', 'Lead Key', LEAD_HEADERS, w.leads, LEAD_KEEP);
+    n.leads += put(AGENCY_TAB, 'Lead Key', LEAD_HEADERS, w.agency, LEAD_KEEP);
+    n.leads += put(JOB_BOARD_TAB, 'Lead Key', LEAD_HEADERS, w.jobBoard, LEAD_KEEP);
+    n.posts += put('Posts', 'Post URL', POST_HEADERS, w.posts, POST_KEEP);
+  }
+  const state = await readJobs();
+  const j = jobRows(state);
+  n.jobs += put(JOBS_TAB, JOB_KEY, headersOf(j.keeps), j.keeps, JOB_KEEP);
+  n.filtered += put(JOBS_FILTERED_TAB, JOB_KEY, headersOf(j.filtered), j.filtered, JOB_KEEP);
+  // Job leads a later re-check dropped stay, marked, as in the Google Sheet.
+  const marks = marksToSend(copy.keys(JOBS_TAB, JOB_KEY), state.jobs).map((m) => ({ [JOB_KEY]: m.id, Fit: m.fit }));
+  put(JOBS_TAB, JOB_KEY, [JOB_KEY, 'Fit'], marks, []);
+  copy.log(COPY_LOG, [stamp(now), n.leads, n.posts, n.jobs, n.filtered, n.updated, paths.length]);
+  await copy.save();
+  console.log(`sheet copy <- ${copy.path}: ${n.leads} new leads, ${n.posts} new posts, ${n.jobs} new job leads, ${n.filtered} new filtered jobs, ${n.updated} rows updated`);
+}
+
+/** Every lead of the given workbooks plus the LinkedIn job leads, into the database's leads table. */
+async function syncDb(url: string, paths: string[]): Promise<void> {
+  const rows: LeadRow[] = [];
+  for (const path of paths) {
+    const store = new XlsxStore({ path });
+    const t = await store.load();
+    rows.push(...postLeadRows(t, searchLabel(store.savedInputs, path.split('/').pop()!.replace(/\.xlsx$/, ''))));
+  }
+  rows.push(...jobLeadRows(await readJobs()));
+  const db = await PgLeadsDb.connect(url);
+  try {
+    const r = await syncLeadsDb(db, rows);
+    console.log(`database <- leads: ${r.added} new, ${r.updated} updated, ${r.total} leads in this sync`);
+  } finally {
+    await db.close();
+  }
+}
+
+/**
+ * After a run: the Sheet's local copy first (no network, so the rows are safe whatever follows),
+ * then the database (the leads' home on the server), then the Google Sheet. Each failure is
+ * reported and the others still run. Any failure makes the command fail (exit 1), so run.sh tries
+ * the sync again after 15 min (free: nothing is bought) and alerts when that fails too. Until
+ * 13 Dec 2026 a Sheet failure did not count, and a wrong secret would have left the Sheet
+ * silently stale while every run showed green.
+ */
+async function publish(paths: string[], opts: { db?: boolean; sheet?: boolean; full?: boolean; jobs?: boolean } = {}): Promise<void> {
+  try { await syncCopy(paths); } catch (err: any) {
+    console.error(`sheet copy failed: ${err?.message ?? err}`);
+    process.exitCode = 1;
+  }
+  const url = process.env.DATABASE_URL;
+  if (opts.db !== false && url) {
+    try { await syncDb(url, paths); } catch (err: any) {
+      console.error(`database sync failed: ${err?.message ?? err}. The Excel files are saved; run "node src/cli.ts sync" to retry.`);
+      process.exitCode = 1;
+    }
+  }
+  const sheet = sheetConfig();
+  if (opts.sheet !== false && sheet) {
+    try { await syncSheet(sheet, paths, opts.full, opts.jobs !== false); } catch (err: any) {
+      console.error(`${err?.message ?? err}. Every row is in ${join(OUTPUT, SHEET_COPY)}; the next "node src/cli.ts sync" sends what the Sheet is missing.`);
+      process.exitCode = 1;
+    }
+  }
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -127,6 +232,7 @@ async function main(): Promise<void> {
           if (wantsSearch) console.log('discovery: skipped (--no-discover)');
         } else if (!env.APIFY_TOKEN || !env.ANTHROPIC_API_KEY) {
           console.warn('discovery: skipped, needs APIFY_TOKEN and ANTHROPIC_API_KEY in .env');
+          process.exitCode = 3; // nothing was searched: the server's run.sh must report a failed run
         } else {
           const cfg = loadConfig();
           console.log('discovery: searching LinkedIn ...');
@@ -145,8 +251,10 @@ async function main(): Promise<void> {
             console.log(`discovery: ${r.queries} queries, ${r.fetched} posts (${r.fresh} new), ${r.kept} new leads, $${r.usd.toFixed(3)}${v ? ` | ${v}` : ''}`);
           } catch (err: any) {
             // Whatever was bought before the failure is already saved; the leads that are
-            // in the workbook still get enriched.
+            // in the workbook still get enriched. The run still ends with exit 3, so the server's
+            // run.sh reports the run as failed (its 12 hours may need a catch-up run).
             console.error(`discovery failed: ${err?.message ?? err}. Continuing with enrichment.`);
+            process.exitCode = 3;
           }
         }
 
@@ -182,10 +290,7 @@ async function main(): Promise<void> {
         });
         await store.save(end);
         console.log(`done: ${path}  (spend this run $${spend.toFixed(3)}${open ? `, ${open} fields still open` : ''})`);
-        const sheet = sheetConfig();
-        if (sheet) {
-          try { await syncSheet(sheet, [path]); } catch (err: any) { console.error(`${err?.message ?? err}. The Excel file is saved; run "node src/cli.ts sync" to retry.`); }
-        }
+        if (!flags.has('--no-sync')) await publish([path]);
       } finally {
         await release();
       }
@@ -250,16 +355,31 @@ async function main(): Promise<void> {
     }
 
     case 'sync': {
-      const cfg = sheetConfig();
-      if (!cfg) throw new Error('set SHEET_WEBAPP_URL and SHEET_SECRET in .env first (node src/cli.ts sheet-setup)');
+      const db = !flags.has('--no-db') && Boolean(process.env.DATABASE_URL);
+      const sheet = !flags.has('--no-sheet') && Boolean(sheetConfig());
+      if (!db && !sheet) console.log(`no DATABASE_URL / SHEET_WEBAPP_URL + SHEET_SECRET: only the local copy (${join(OUTPUT, SHEET_COPY)}) is written`);
       const paths = arg1 ? [await target(arg1)] : await workbooks();
-      if (paths.length === 0) throw new Error(`no workbooks in ${OUTPUT}/ yet`);
-      await syncSheet(cfg, paths);
+      // No workbook yet (a first run whose posts step was skipped): the job leads still go out.
+      if (paths.length === 0) console.log(`no workbooks in ${OUTPUT}/ yet: job leads only`);
+      await publish(paths, { db, sheet, full: flags.has('--full'), jobs: !flags.has('--no-jobs') });
+      break;
+    }
+
+    case 'db-setup': {
+      const url = process.env.DATABASE_URL;
+      if (!url) throw new Error('set DATABASE_URL in .env first (any Postgres URL; Supabase: Project Settings -> Database -> Connection string, with ?sslmode=require)');
+      const db = await PgLeadsDb.connect(url);
+      try {
+        await db.ensureSchema();
+        console.log(`database ready: table "leads", ${(await db.hashes()).size} rows`);
+      } finally {
+        await db.close();
+      }
       break;
     }
 
     default:
-      console.log('commands: run <input.json> [--once] | status <input.json|file.xlsx> | show <input.json|file.xlsx> <lead_id> | list | sheet-setup | sync [input.json|file.xlsx]');
+      console.log('commands: run <input.json> [--once] [--no-sync] | status <input.json|file.xlsx> | show <input.json|file.xlsx> <lead_id> | list | sheet-setup | sync [input.json|file.xlsx] [--full] [--no-db] [--no-sheet] | db-setup');
   }
 }
 

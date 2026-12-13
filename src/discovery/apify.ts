@@ -50,7 +50,7 @@ export function apifyFetcher(opts: { token: string; maxPosts: number; postedLimi
     const { items: body, usd } = await apifyRun('harvestapi~linkedin-post-search', {
       searchQueries: [query],
       maxPosts: maxPosts ?? opts.maxPosts,
-      postedLimit: opts.postedLimit,
+      ...postedWindow(opts.postedLimit),
       sortBy: 'date',
       profileScraperMode: opts.profileMode,
     }, { token: opts.token, fetchImpl: opts.fetchImpl });
@@ -61,11 +61,23 @@ export function apifyFetcher(opts: { token: string; maxPosts: number; postedLimi
   };
 }
 
+/**
+ * How far back the post search looks. The actor knows "1h", "24h", "week" and "month"; any other
+ * number of hours ("48h", the owner's window since 12 Dec 2026) is sent as a cutoff date instead.
+ */
+export function postedWindow(limit: string, now = Date.now()): { postedLimit: string } | { postedLimitDate: string } {
+  if (['1h', '24h', 'week', 'month'].includes(limit)) return { postedLimit: limit };
+  const hours = Number(limit.match(/^(\d+)h$/)?.[1]);
+  if (!hours) return { postedLimit: limit };
+  return { postedLimitDate: new Date(now - hours * 3_600_000).toISOString() };
+}
+
 const s = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
 
 export function normalizePost(raw: any, query: string): Post | null {
   const a = raw?.author ?? {};
-  const url = s(a.linkedinUrl)?.split('?')[0];
+  const page = s(a.linkedinUrl);
+  const url = page ? authorPage(page) : undefined;
   const id = s(raw?.id) ?? s(raw?.entityId) ?? s(raw?.linkedinUrl);
   if (!url || !id) return null;
   const text = typeof raw.content === 'string' ? raw.content : s(raw.content?.text) ?? '';
@@ -102,7 +114,18 @@ export function normalizePost(raw: any, query: string): Post | null {
 
 export type FetchLatestPosts = (profileUrls: string[]) => Promise<Map<string, { url: string; postedAt: string }>>;
 
-export const normUrl = (u: string) => u.trim().split('?')[0].replace(/\/+$/, '').toLowerCase();
+/**
+ * A person's or company's own page, without a sub-page: posts in "short" mode carry company
+ * authors as ".../company/calmunity/posts", the lookup answers ".../company/calmunity/", and the
+ * two never matched: 7 of the 21 posts that passed the AI on 12 Dec 2026 waited forever.
+ */
+export function authorPage(u: string): string {
+  return u.trim().split('?')[0].split('#')[0]
+    .replace(/\/(posts|about|jobs|people|life|videos|events|home|mycompany|insights|recent-activity)(\/.*)?$/i, '')
+    .replace(/\/+$/, '');
+}
+
+export const normUrl = (u: string) => authorPage(u).toLowerCase();
 
 /** What a later profile lookup adds to a post's author (PROFILE_FETCH=after_gate). */
 export type AuthorDetails = Pick<PostAuthor, 'countryCode' | 'city' | 'locationText' | 'companyName' | 'offices'> & Partial<Pick<PostAuthor, 'about' | 'website' | 'headline'>>;
@@ -238,7 +261,7 @@ export function sandhiveFetcher(opts: { token: string; postedLimit: string; maxP
       body: JSON.stringify({
         query: [query],
         country: countries.map((c) => c.toLowerCase()),
-        postedWithinHours: HOURS[opts.postedLimit] ?? 168,
+        postedWithinHours: HOURS[opts.postedLimit] ?? (Number(opts.postedLimit.match(/^(\d+)h$/)?.[1]) || 168),
         sortBy: 'newest',
         limit: Math.min(100, opts.maxPosts),
       }),
@@ -254,7 +277,7 @@ export function normalizeIndexPost(raw: any, query: string): Post | null {
   const authorUrl = s(raw?.authorUrl);
   const url = s(raw?.postUrl)?.split('?')[0];
   if (!authorUrl || !url) return null;
-  const profile = authorUrl.replace(/^https?:\/\/[a-z]{2,3}\.linkedin\.com/i, 'https://www.linkedin.com').split('?')[0].replace(/\/+$/, '');
+  const profile = authorPage(authorUrl.replace(/^https?:\/\/[a-z]{2,3}\.linkedin\.com/i, 'https://www.linkedin.com'));
   const name = s(raw.author) ?? '';
   const parts = name.split(/\s+/).filter(Boolean);
   const created = s(raw.createdAt);

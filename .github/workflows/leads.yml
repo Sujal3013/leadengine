@@ -1,0 +1,152 @@
+# leadengine on GitHub Actions: scripts/ops/run.sh twice a day (09:30 and 21:30 IST), each run taking
+# LinkedIn posts and jobs of the last 12 hours, then leads -> database (DATABASE_URL) and Google Sheet.
+# The same run as the server's systemd timer (deploy/): use one or the other, never both, or two
+# copies of the state buy the same posts twice. Setup and everyday use: docs/handover/DEPLOY.md
+# ("GitHub Actions").
+#
+# The runner starts empty, so output/ (workbook, jobs-leads.json, sheet-sent.json, catch-up marks)
+# travels from run to run in the Actions cache, encrypted with STATE_KEY (scripts/ops/gh-state.sh).
+# The repo is public: the console shows only the step lines (RUN_CONSOLE=steps), the full log and
+# the workbooks go into an encrypted artifact.
+name: leads
+
+on:
+  schedule:
+    # Cron is UTC: 04:00 / 16:00 UTC = 09:30 / 21:30 IST. GitHub often starts scheduled runs
+    # 5-30 min late and may drop one at busy hours; run.sh's catch-up searches the missed time on
+    # the next run (up to 48 h).
+    - cron: '0 4,16 * * *'
+  workflow_dispatch:   # Actions tab -> leads -> Run workflow (on main: the saved state lives there)
+    inputs:
+      window_hours:
+        description: 'Hours to search back (empty = 12, or since the last successful run)'
+        required: false
+        default: ''
+      jobs:
+        description: 'LinkedIn Jobs too'
+        type: choice
+        options: ['on', 'off']
+        default: 'on'
+
+permissions:
+  contents: read
+
+# One run at a time: a run that is still going makes the next one wait, never cancels it
+# (a cancelled run would lose posts already paid for).
+concurrency:
+  group: leadengine
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    # A run takes 10-60 min, plus 15 min and a second try when a step fails.
+    timeout-minutes: 180
+    env:
+      TZ: Asia/Kolkata                      # log times and file names in the owner's time zone
+      # Settings that differ from src/config.ts defaults (the Mac's .env, 13 Dec 2026). Others: README.
+      HIRING_LEADS: 'off'                   # buyers of outside help only, no in-house hiring
+      ENRICH_PAID: 'off'                    # contacts from free sources only; paid lookups need the owner's yes
+      DISCOVERY_GLOBAL_MAX_POSTS: '50'      # as measured on 12 Dec 2026 (the Mac's .env still says 20)
+      APIFY_RUN_BUDGET_USD: '2'             # Apify money per run, retry included
+      RUN_WINDOW_HOURS: ${{ inputs.window_hours || '12' }}
+      RUN_JOBS: ${{ inputs.jobs || 'on' }}
+      RUN_CONSOLE: ${{ vars.RUN_CONSOLE || 'steps' }}   # repo variable RUN_CONSOLE=full once the repo is private
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'                # runs the .ts files directly, as on the Mac
+          cache: npm
+
+      - name: Install packages
+        run: npm ci --omit=dev --no-audit --no-fund
+
+      - name: Check secrets
+        env:
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SHEET_WEBAPP_URL: ${{ secrets.SHEET_WEBAPP_URL }}
+          SHEET_SECRET: ${{ secrets.SHEET_SECRET }}
+        # Names only, never values. STATE_KEY is required: without it the state could not be saved
+        # encrypted, and an unencrypted copy is never saved.
+        run: |
+          missing=0
+          for k in APIFY_TOKEN ANTHROPIC_API_KEY STATE_KEY; do
+            if [ -z "${!k}" ]; then echo "::error::secret $k is not set"; missing=1; fi
+          done
+          [ -n "$DATABASE_URL" ] || echo "::warning::secret DATABASE_URL is not set: leads go to the Google Sheet only"
+          [ -n "$SHEET_WEBAPP_URL" ] && [ -n "$SHEET_SECRET" ] || echo "::warning::SHEET_WEBAPP_URL / SHEET_SECRET not set: no Google Sheet sync"
+          exit $missing
+
+      # The newest saved state (every run saves a new entry; GitHub removes old ones by itself).
+      - name: Restore state
+        uses: actions/cache/restore@v4
+        with:
+          path: .state/output.enc
+          key: leadengine-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: leadengine-state-
+
+      - name: Unpack state
+        id: unpack
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        run: |
+          if [ -f .state/output.enc ]; then
+            bash scripts/ops/gh-state.sh unpack .state/output.enc .
+          else
+            echo "::warning::no saved state: this run starts with an empty output/ (normal for the first run)"
+          fi
+          # A lock left by a run that was killed: concurrency above already keeps runs apart.
+          rm -rf output/.run.lock
+          mkdir -p output
+
+      - name: Run
+        env:
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SHEET_WEBAPP_URL: ${{ secrets.SHEET_WEBAPP_URL }}
+          SHEET_SECRET: ${{ secrets.SHEET_SECRET }}
+          HEALTHCHECK_URL: ${{ secrets.HEALTHCHECK_URL }}
+        run: bash scripts/ops/run.sh
+
+      # Saved after a failed run too: posts it bought and judged are in the workbook and must not be
+      # bought again. Not after a cancelled run (a file may be half written), and not when the state
+      # could not be unpacked (an empty output/ would replace the good one).
+      - name: Pack state
+        if: (success() || failure()) && steps.unpack.outcome == 'success'
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        run: bash scripts/ops/gh-state.sh pack .state/output.enc --exclude=output/logs --exclude=output/.run.lock output
+
+      - name: Save state
+        if: (success() || failure()) && steps.unpack.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: .state/output.enc
+          key: leadengine-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # The full log and the workbooks (they name the post authors), encrypted; the cache above
+      # cannot be downloaded, this can. To open on the Mac, after unzipping the artifact:
+      #   bash scripts/ops/gh-state.sh unpack run-output.enc ~/Downloads/leadengine-run
+      - name: Pack log and workbooks
+        if: always() && steps.unpack.outcome == 'success'
+        env:
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+        run: |
+          files="$(ls -d output/logs output/*.xlsx 2>/dev/null || true)"
+          [ -n "$files" ] || exit 0
+          bash scripts/ops/gh-state.sh pack .state/run-output.enc $files
+
+      - name: Upload log and workbooks
+        if: always() && steps.unpack.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-output-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .state/run-output.enc
+          retention-days: 14
+          if-no-files-found: ignore

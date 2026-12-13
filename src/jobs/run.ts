@@ -10,20 +10,19 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { countryCodes } from '../discovery/location.ts';
 import { ClaudeLlm } from '../discovery/llm.ts';
-import { stamp, upsertTab } from '../sheet/gsheet.ts';
+import { JOBS_FILTERED_TAB, JOBS_TAB, SENT_FILE, SentLog, stamp, syncJobs, upsertTab } from '../sheet/gsheet.ts';
 import { loadConfig } from '../config.ts';
 import { ApifyRunError, apifyRun, readDataset } from '../shared/apify-run.ts';
 import { RunBudget } from '../shared/budget.ts';
 import type { InputSpec } from '../storage/workbook.ts';
-import { companyKeys, jobContactEmails, jobFit, jobPrefilter, JOB_SYSTEM, JOB_WHY, JobSchema, jobUserText, jobVerdict, keptCompanies, marksToSend, type JobRead, type Judged, type JobsState } from './rules.ts';
+import { companyKeys, jobContactEmails, jobFit, jobPrefilter, JOB_SYSTEM, JobSchema, jobUserText, jobVerdict, keptCompanies, marksToSend, type JobRead, type JobsState } from './rules.ts';
 
 try { process.loadEnvFile('.env'); } catch { /* env vars only */ }
 const env = process.env as Record<string, string>;
 const REJUDGE = process.argv.includes('--rejudge');
 const TPR = process.argv.slice(2).find((a) => /^r\d+$/.test(a)) ?? 'r86400';
 const STATE = 'output/jobs-leads.json';
-const TAB = 'Jobs - Freelance & Contract';
-const FILTERED_TAB = 'Jobs - Filtered Out';
+const TAB = JOBS_TAB;
 // What to search lives in the input file (its "jobs" block and "exclude_locations"), next to
 // the posts search, so one file holds every search setting: --input=<file>, default the
 // current search. The defaults below are what was built in until 29 Nov 2026.
@@ -137,7 +136,7 @@ async function judge(j: any): Promise<void> {
     return;
   }
   const cc = g.company_country?.trim().toUpperCase() ?? null;
-  let verdict = jobVerdict(g, EXCLUDED, OK_LANGUAGES, ALLOW_MIXED_GAMBLING, DROP_HIGH_RISK);
+  let verdict = jobVerdict(g, EXCLUDED, OK_LANGUAGES, ALLOW_MIXED_GAMBLING, DROP_HIGH_RISK, loadConfig().discovery.homeCountry);
   // Checked and claimed with no await in between, so two parallel judges cannot both keep one company.
   const keys = companyKeys(j);
   const sameAs = verdict === 'keep' ? keys.map((k) => keptBy.get(k)).find((x) => x && x !== id) : undefined;
@@ -171,40 +170,34 @@ const keeps = now.filter((x) => x.verdict === 'keep' && x.row).map((x) => x.row!
 const counts = new Map<string, number>();
 for (const x of now) counts.set(x.verdict, (counts.get(x.verdict) ?? 0) + 1);
 console.log(`judged ${now.length}: ${[...counts].sort((a, b) => b[1] - a[1]).map(([v, n]) => `${v} ${n}`).join(', ')} | AI $${usd.toFixed(3)}`);
-if (keeps.length && sheet) {
-  const r = await upsertTab(sheet, TAB, 'Job Key', Object.keys(keeps[0]), keeps, ['Added On', 'Status']);
-  console.log(`google sheet <- "${TAB}": ${r.added} new (rows ${r.rows || '-'}), ${r.total} in the tab`);
-  // A full row carries its own Fit, so any earlier "Weak - skip" on it is gone.
-  for (const k of keeps) delete state.marks![String(k['Job Key'])];
+// The Sheet is best effort here: the jobs are judged and saved, and a failed Sheet call must not
+// fail this step (run.sh would retry it and Apify would bill the same jobs again). Rows the Sheet
+// did not accept are sent by the next `node src/cli.ts sync` (SentLog), and every row is in the
+// Sheet's local copy, output/google-sheet-copy.xlsx, after that sync. Until 13 Dec 2026 only this
+// run's jobs were sent, so a failed call lost them from the Sheet for good.
+// --backfill sends every stored job again, not only the ones the Sheet does not have.
+if (sheet && (keeps.length || now.length || process.argv.includes('--backfill'))) {
+  try {
+    const sent = await SentLog.load(`output/${SENT_FILE}`);
+    const r = await syncJobs(sheet, state, sent, { all: process.argv.includes('--backfill') });
+    console.log(`google sheet <- "${JOBS_TAB}": ${r.keeps} new | "${JOBS_FILTERED_TAB}": ${r.filtered} new`);
+    // A full row carries its own Fit, so any earlier "Weak - skip" on it is gone.
+    for (const k of keeps) delete state.marks![String(k['Job Key'])];
+  } catch (e: any) {
+    console.error(`google sheet: ${e?.message ?? e}. The jobs are saved; the next "node src/cli.ts sync" sends them.`);
+  }
 }
-// Jobs in the sheet that today's rules no longer keep: marked, not deleted. Each mark is sent once.
+// Jobs in the sheet that today's rules no longer keep: marked, not deleted. Each mark is sent once
+// (a failed call is not recorded, so it is sent on the next jobs run).
 const marks = marksToSend(before, state.jobs, state.marks);
 if (marks.length && sheet) {
-  await upsertTab(sheet, TAB, 'Job Key', ['Job Key', 'Fit'], marks.map((m) => ({ 'Job Key': m.id, Fit: m.fit })));
-  for (const m of marks) state.marks![m.id] = m.fit;
-  console.log(`google sheet: ${marks.length} earlier rows re-checked and marked (${[...new Set(marks.map((m) => m.fit))].join('; ')})`);
+  try {
+    await upsertTab(sheet, TAB, 'Job Key', ['Job Key', 'Fit'], marks.map((m) => ({ 'Job Key': m.id, Fit: m.fit })));
+    for (const m of marks) state.marks![m.id] = m.fit;
+    console.log(`google sheet: ${marks.length} earlier rows re-checked and marked (${[...new Set(marks.map((m) => m.fit))].join('; ')})`);
+  } catch (e: any) {
+    console.error(`google sheet: marks not sent (${e?.message ?? e}); the next jobs run sends them`);
+  }
 }
 await save();
-// Every job the rules dropped, with the reason, so a person can check the filter and pick
-// any that are worth a DM after all. --backfill sends every stored one, not only today's.
-const filteredRow = (x: Judged) => {
-  const j = x.raw ?? {};
-  const [type, engagement, role, cc] = x.reason.split(' · ');
-  return {
-    'Added On': stamp(new Date()), Status: '', 'Dropped Because': JOB_WHY[x.verdict] ?? x.verdict,
-    'AI Read': `${type ?? ''} · ${engagement ?? ''} · ${String(role ?? '').replace('role:', '')}`,
-    'Job Title': j.title ?? '', Company: j.companyName ?? '', Country: cc && cc !== '?' ? cc : '', Location: j.location ?? '',
-    'Posted At': String(j.postedAt ?? '').slice(0, 10), 'Who To DM': j.jobPosterName ?? '', 'Poster Profile': j.jobPosterProfileUrl ?? '',
-    'Company LinkedIn': String(j.companyLinkedinUrl ?? '').split('?')[0], 'Job Link': String(j.link ?? '').split('?')[0], 'Job Key': x.id,
-  };
-};
-const out = (process.argv.includes('--backfill') ? Object.values(state.jobs) : now).filter((x) => x.verdict !== 'keep' && x.verdict !== 'unjudged' && x.raw);
-if (out.length && sheet) {
-  let added = 0;
-  for (let i = 0; i < out.length; i += 250) {
-    const rows = out.slice(i, i + 250).map(filteredRow);
-    added += (await upsertTab(sheet, FILTERED_TAB, 'Job Key', Object.keys(rows[0]), rows, ['Added On', 'Status'])).added;
-  }
-  console.log(`google sheet <- "${FILTERED_TAB}": ${added} new`);
-}
 for (const k of keeps) console.log(`  + ${k.Country} | ${k['Company Type']} | ${k.Company} | ${k['Job Title']} | ${k.Engagement}`);

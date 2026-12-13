@@ -5,7 +5,7 @@ import { companyKeys, jobFit, jobPrefilter, jobVerdict, keptCompanies, marksToSe
 
 const read = (o: Partial<JobRead>): JobRead => ({
   employer_type: 'direct_company', engagement: 'contract', primary_role: 'media_buying', language: 'en',
-  company_country: 'US', remote_ok: true, employment_contract: false, paid_ads_share: 'main', local_only: false, languages_required: [], restricted_business: 'none', hire_type: 'freelance_or_project', what_they_need: '', first_dm: '', ...o,
+  company_country: 'US', remote_ok: true, employment_contract: false, paid_ads_share: 'main', local_only: false, required_country: null, languages_required: [], restricted_business: 'none', hire_type: 'freelance_or_project', what_they_need: '', first_dm: '', ...o,
 });
 
 test('only freelance, contractor or agency jobs are leads; employee jobs of any kind are not', () => {
@@ -31,6 +31,7 @@ test('gambling and illegal work is never a lead; agencies listing gambling among
 test('jobs the team cannot serve remotely in English or Hindi are not leads', () => {
   const ex = ['IN'];
   assert.equal(jobVerdict(read({ local_only: true }), ex), 'local_only', 'on-site / hybrid / must live in a place');
+  assert.equal(jobVerdict(read({ local_only: true, required_country: 'IN', company_country: 'IN' }), ['PK']), 'keep', 'a job to be done from India: the team is there');
   assert.equal(jobVerdict(read({ language: 'pt' }), ex), 'language_required', 'a job written in Portuguese');
   assert.equal(jobVerdict(read({ languages_required: ['de'] }), ex), 'language_required');
   assert.equal(jobVerdict(read({ languages_required: ['en', 'hi'] }), ex), 'keep');

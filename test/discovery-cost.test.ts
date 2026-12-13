@@ -44,7 +44,8 @@ function gate(text: string): GateResult {
     is_english: true, relevance_score: 85, author_role: seller ? 'seller' : recruiter ? 'job_board_or_recruiter' : mnc ? 'hiring_company' : 'buyer', signal: seller ? 'none' : 'ask',
     provider_sought: mnc ? 'employee' : 'agency', is_buyer: !seller, self_promo: seller, fulltime_job: mnc, other_platform_only: /linkedin ads only/i.test(text),
     post_kind: seller ? 'self_promotion' : /5 tips/i.test(text) ? 'tips_or_opinion' : recruiter || mnc ? 'job_ad' : 'request', large_company: mnc, employment_contract: false,
-    local_provider_required: /based in cairo|on-site/i.test(text), required_place: /based in cairo/i.test(text) ? 'Cairo' : null,
+    local_provider_required: /based in cairo|based in gurgaon|on-site/i.test(text), required_place: /based in cairo/i.test(text) ? 'Cairo' : /based in gurgaon/i.test(text) ? 'Gurgaon' : null,
+    required_country: /based in cairo/i.test(text) ? 'EG' : /based in gurgaon/i.test(text) ? 'IN' : null,
     languages_required: /arabic-speaking/i.test(text) ? ['ar'] : /fluent english/i.test(text) ? ['en'] : [],
     hire_type: mnc || /join our team|monthly salary/i.test(text) ? 'employee_permanent' : /freelance/i.test(text) ? 'freelance_or_project' : recruiter ? 'unclear' : 'agency_or_partner',
     restricted_business: /casino/i.test(text) ? 'gambling' : /fake designer/i.test(text) ? 'illegal' : /clients include .*gambling/i.test(text) ? 'mixed_includes_gambling' : 'none',
@@ -99,7 +100,7 @@ test('profiles are bought only for authors whose post passed the AI, then the lo
   assert.equal(v('4').country, 'AE', 'company page placed by its HQ from the company lookup');
   assert.equal(asked.length, 1, 'one batch');
   assert.deepEqual(asked[0].people.sort(), ['https://www.linkedin.com/in/ali-raza', 'https://www.linkedin.com/in/sara-khan']);
-  assert.deepEqual(asked[0].companies, ['https://www.linkedin.com/company/desert-dental/']);
+  assert.deepEqual(asked[0].companies, ['https://www.linkedin.com/company/desert-dental']);
   assert.equal(llm.calls, 3, 'one AI reading per post; the location step needs none');
   const sara = t.leads.find((l) => l.full_name === 'Sara Khan')!;
   assert.equal(sara.company, 'GlowLab', 'the lookup fills in the company');
@@ -305,4 +306,49 @@ test('freelance and agency asks are leads; employee hiring is not, also from rec
   const t = await store.load();
   const v = (id: string) => t.posts.find((p) => p.post_id === id)!.verdict;
   assert.deepEqual(['1', '2', '3', '4', '5'].map(v), ['keep', 'keep', 'permanent_job', 'job_board', 'permanent_job']);
+});
+
+test('the posts window: known actor windows pass as they are; any number of hours becomes a cutoff date', async () => {
+  const { postedWindow } = await import('../src/discovery/apify.ts');
+  assert.deepEqual(postedWindow('24h'), { postedLimit: '24h' });
+  assert.deepEqual(postedWindow('week'), { postedLimit: 'week' });
+  const now = Date.parse('2026-12-12T12:00:00Z');
+  assert.deepEqual(postedWindow('48h', now), { postedLimitDate: '2026-12-10T12:00:00.000Z' });
+});
+
+test('India is a target now, and a provider required in India can be served (the team is there)', async () => {
+  const store = new PlanStore();
+  const india = { ...spec, exclude_locations: ['Pakistan', 'Bangladesh', 'Sri Lanka'] };
+  await discover({
+    store, spec: india, cfg: cfg({ profileFetch: 'with_post', homeCountry: 'IN' }), llm: new GateLlm(), now: () => new Date(),
+    fetchPosts: fetcher([
+      shortPost('1', 'Delhi Brand', 'Looking for a media buyer agency based in Gurgaon for our D2C brand'),
+      shortPost('2', 'Cairo Brand', 'Looking for a marketing agency BASED IN CAIRO for our Meta ads'),
+    ]),
+  });
+  const t = await store.load();
+  const v = (id: string) => t.posts.find((p) => p.post_id === id)!.verdict;
+  assert.deepEqual([v('1'), v('2')], ['keep', 'local_only']);
+});
+
+test('a company author given as ".../company/x/posts" is looked up and matched as ".../company/x"', async () => {
+  const { authorPage, normUrl } = await import('../src/discovery/apify.ts');
+  assert.equal(authorPage('https://www.linkedin.com/company/calmunity/posts?trk=x'), 'https://www.linkedin.com/company/calmunity');
+  assert.equal(authorPage('https://www.linkedin.com/in/sara-khan/recent-activity/all/'), 'https://www.linkedin.com/in/sara-khan');
+  assert.equal(normUrl('https://www.linkedin.com/company/Calmunity/posts'), normUrl('https://www.linkedin.com/company/calmunity/'));
+  const asked: string[] = [];
+  const store = new PlanStore();
+  const raw = shortPost('1', 'Calmunity', 'We need a media buyer agency for our wellness app', 'company');
+  raw.author.linkedinUrl = 'https://www.linkedin.com/company/calmunity/posts';
+  await discover({
+    store, spec, cfg: cfg(), llm: new GateLlm(), now: () => new Date(), fetchPosts: fetcher([raw]),
+    fetchProfiles: async (_people, companies) => {
+      asked.push(...companies);
+      return new Map([['https://www.linkedin.com/company/calmunity', { countryCode: null, city: null, locationText: null, companyName: 'Calmunity', offices: [{ country: 'GB', city: null, hq: true }] }]]);
+    },
+  });
+  const t = await store.load();
+  assert.deepEqual(asked, ['https://www.linkedin.com/company/calmunity']);
+  assert.equal(t.posts[0].verdict, 'keep', 'decided, not left waiting');
+  assert.equal(t.leads[0].linkedin_url, 'https://www.linkedin.com/company/calmunity');
 });

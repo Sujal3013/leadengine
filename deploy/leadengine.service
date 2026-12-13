@@ -1,0 +1,22 @@
+# One leadengine run (scripts/ops/run.sh). Started by leadengine.timer; by hand:
+#   sudo systemctl start leadengine.service      logs: journalctl -u leadengine -f
+[Unit]
+Description=leadengine: LinkedIn leads -> database + Google Sheet
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=leadengine
+Group=leadengine
+WorkingDirectory=/opt/leadengine
+ExecStart=/bin/bash /opt/leadengine/scripts/ops/run.sh
+# Log times and file names in the owner's time zone.
+Environment=TZ=Asia/Kolkata
+# A run takes 10-60 min; one that hangs is stopped after 3 h (the next timer run starts fresh).
+TimeoutStartSec=3h
+Nice=5
+# The run only writes inside its own folder.
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true

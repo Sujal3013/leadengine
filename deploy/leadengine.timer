@@ -1,0 +1,13 @@
+# Twice a day, India time. Persistent: a run missed while the server was down starts when it is back.
+#   sudo systemctl list-timers leadengine.timer      shows the next run
+[Unit]
+Description=leadengine twice a day (09:30 and 21:30 IST)
+
+[Timer]
+OnCalendar=*-*-* 09:30:00 Asia/Kolkata
+OnCalendar=*-*-* 21:30:00 Asia/Kolkata
+Persistent=true
+Unit=leadengine.service
+
+[Install]
+WantedBy=timers.target
