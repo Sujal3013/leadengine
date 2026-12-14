@@ -19,7 +19,7 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { indexCandidates } from '../enrichment/engine.ts';
 import { JOB_WHY, type Judged, type JobsState } from '../jobs/rules.ts';
-import { LEADS_VIEW, leadView } from '../storage/layout.ts';
+import { HIRING_PRIORITY, LEADS_VIEW, leadView } from '../storage/layout.ts';
 import type { Tables } from '../storage/store.ts';
 
 export interface SheetConfig { url: string; secret: string; fetchImpl?: typeof fetch }
@@ -28,12 +28,15 @@ const LEAD_KEY = 'Lead Key';
 export const LEAD_HEADERS = ['Added On', 'Search', 'Status', ...LEADS_VIEW.map((c) => c.h), LEAD_KEY];
 export const AGENCY_TAB = 'Agency Partnership';
 export const JOB_BOARD_TAB = 'Job Board Leads';
+/** Companies hiring in-house for the work (HIRING_LEADS=secondary, 14 Dec 2026). */
+export const HIRING_TAB = 'Hiring Leads (in-house)';
 /** Why a post is or is not a lead, in plain words, for the person checking the filter. */
 export const DROPPED_BECAUSE: Record<string, string> = {
   keep: 'LEAD (kept)', repeat_author: 'Same person: their newer post is the lead',
   excluded_location: 'Excluded country (see exclude_locations)', wrong_location: 'Outside the target location', weak_location: 'Location unsure', unknown_location: 'Location unknown',
   off_topic: 'Not about ads services', self_promo: 'Seller promoting own services', pre_seller: 'Seller promoting own services',
   pre_training: 'Course / training', pre_job: 'Job seeker or CV request', job_board: 'JOB BOARD LEAD (secondary: recruiter / jobs page)', hiring_off: 'Full-time in-house hiring',
+  hiring_lead: 'HIRING LEAD (secondary: their own company hires in-house; pitch a freelancer / agency instead)',
   restricted_business: 'Gambling or illegal business (never taken)',
   permanent_job: 'A job (employee hiring), not freelance / project / agency work',
   local_only: 'Wants a provider in their own place (local / based there / on-site)', language_required: 'Needs a language other than English or Hindi',
@@ -41,6 +44,7 @@ export const DROPPED_BECAUSE: Record<string, string> = {
   not_buyer: 'Not asking for outside help', low_score: 'Weak buying signal', agency_off: 'Agency partnership (switched off)', pain_off: 'Problem only (switched off)',
   not_english: 'Not English', empty: 'No text', unclassified: 'AI could not judge',
   other_platform: 'Other ad platform only (not Meta)', needs_profile: 'Waiting for author profile (next run)',
+  needs_ai: 'Waiting for the AI: Claude was unavailable (judged on the next run, no new Apify cost)',
 };
 export const POST_HEADERS = [
   'Fetched At', 'Search', 'Status', 'Dropped Because', 'Posted At', 'Post URL', 'Author Name', 'Author URL', 'Author Type', 'Country',
@@ -62,7 +66,7 @@ type Row = Record<string, unknown>;
 const MAX_TEXT = 2000; // posts are long; the full text stays in the Excel file
 const POSTS_PER_REQUEST = 250;
 
-export interface SyncResult { newLeads: number; leadRows: string; updatedLeads: number; newPosts: number; postRows: string; totalLeads: number }
+export interface SyncResult { newLeads: number; leadRows: string; updatedLeads: number; newPosts: number; postRows: string; totalLeads: number; tabs: Record<string, { added: number; rows: string }> }
 
 /** IST, as Harish reads it: "2026-11-02 10:30". */
 export const stamp = (d: Date) => d.toLocaleString('sv-SE', { timeZone: 'Asia/Kolkata' }).slice(0, 16);
@@ -169,7 +173,7 @@ const ist = (iso: unknown) => {
   return iso && !Number.isNaN(d.getTime()) ? stamp(d) : '';
 };
 
-export interface WorkbookRows { leads: Row[]; agency: Row[]; jobBoard: Row[]; posts: Row[] }
+export interface WorkbookRows { leads: Row[]; agency: Row[]; jobBoard: Row[]; hiring: Row[]; posts: Row[] }
 
 /**
  * One workbook's rows for the Sheet's tabs. "Added On" is when the row reaches the Google Sheet
@@ -191,9 +195,12 @@ export function workbookRows(t: Tables, search: string, now: Date, addedOn: 'syn
       return row;
     });
   // Job boards are secondary leads (owner, 3 Dec 2026): their own tab, after the buyers'.
+  // In-house hires (HIRING_LEADS=secondary) get theirs too, after both.
   const jobBoard = all.filter((r) => r.Priority === '2 - Job board');
-  const agency = all.filter((r) => r.Priority !== '2 - Job board' && r['Lead Type'] === 'agency_partnership');
-  const leads = all.filter((r) => r.Priority !== '2 - Job board' && r['Lead Type'] !== 'agency_partnership');
+  const hiring = all.filter((r) => r.Priority === HIRING_PRIORITY);
+  const buyers = all.filter((r) => r.Priority !== '2 - Job board' && r.Priority !== HIRING_PRIORITY);
+  const agency = buyers.filter((r) => r['Lead Type'] === 'agency_partnership');
+  const leads = buyers.filter((r) => r['Lead Type'] !== 'agency_partnership');
   const posts = [...t.posts]
     .sort((a, b) => String(a.posted_at ?? '').localeCompare(String(b.posted_at ?? '')))
     .map((p) => ({
@@ -205,7 +212,7 @@ export function workbookRows(t: Tables, search: string, now: Date, addedOn: 'syn
       'Author Role': p.author_role ?? '', 'Looking For': p.provider_sought ?? '', Need: p.need ?? '', Reason: p.reason ?? '',
       'Post Text': String(p.text ?? '').slice(0, MAX_TEXT), Query: p.query,
     }));
-  return { leads, agency, jobBoard, posts };
+  return { leads, agency, jobBoard, hiring, posts };
 }
 
 /** A dropped job, in plain words, so a person can check the filter and pick any worth a DM after all. */
@@ -278,7 +285,7 @@ export async function syncWorkbook(cfg: SheetConfig, t: Tables, search: string, 
   const first = opts.first ?? true;
   const sent = opts.sent ?? new SentLog(null);
   const added = stamp(now);
-  const { leads, agency, jobBoard, posts } = workbookRows(t, search, now);
+  const { leads, agency, jobBoard, hiring, posts } = workbookRows(t, search, now);
   // Status is the team's column: written empty once, never overwritten.
   const upsertLeads = async (sheet: string, all: Record<string, unknown>[], always: boolean) => {
     const rows = sent.changed(sheet, LEAD_KEY, all, LEAD_KEEP);
@@ -290,8 +297,11 @@ export async function syncWorkbook(cfg: SheetConfig, t: Tables, search: string, 
     return r;
   };
   const lr = await upsertLeads('Leads', leads, true);
-  if (agency.length) await upsertLeads(AGENCY_TAB, agency, false);
-  if (jobBoard.length) await upsertLeads(JOB_BOARD_TAB, jobBoard, false);
+  const tabs: SyncResult['tabs'] = {};
+  for (const [tab, rows] of [[AGENCY_TAB, agency], [JOB_BOARD_TAB, jobBoard], [HIRING_TAB, hiring]] as const) {
+    const r = rows.length ? await upsertLeads(tab, rows, false) : null;
+    if (r?.added) tabs[tab] = { added: r.added, rows: range(r.firstNewRow, r.lastNewRow) };
+  }
 
   const postRows = sent.changed('Posts', 'Post URL', posts, POST_KEEP);
   let newPosts = 0, firstPost = 0, lastPost = 0;
@@ -309,7 +319,7 @@ export async function syncWorkbook(cfg: SheetConfig, t: Tables, search: string, 
 
   const result: SyncResult = {
     newLeads: lr.added, leadRows: range(lr.firstNewRow, lr.lastNewRow), updatedLeads: lr.updated,
-    newPosts, postRows: range(firstPost, lastPost), totalLeads: lr.totalRows,
+    newPosts, postRows: range(firstPost, lastPost), totalLeads: lr.totalRows, tabs,
   };
   await call(cfg, {
     action: 'log', headers: LOG_HEADERS,

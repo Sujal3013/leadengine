@@ -73,7 +73,13 @@ export function loadConfig() {
       minRelevance: num('MIN_RELEVANCE', 40),
       // Buyer signals that make a lead. ask = asks for an agency / freelancer (always on);
       // hiring = a company hiring in-house for this work; pain = an owner describing the problem.
-      hiringLeads: (process.env.HIRING_LEADS ?? 'on') !== 'off',
+      // HIRING_LEADS=on | off | secondary. secondary (owner, 14 Dec 2026): a company hiring an
+      // employee for this work in-house is not a buyer, but is worth a pitch ("a freelancer /
+      // agency instead of a hire"): verdict hiring_lead, Priority "3 - Hiring", its own Sheet tab.
+      // The first GitHub run that day made 1 lead from ~257 posts; one 12 h phrase alone
+      // ("hiring a performance marketer") brought 42 such posts.
+      hiringLeads: !['off', 'secondary'].includes(process.env.HIRING_LEADS ?? 'on'),
+      hiringSecondary: (process.env.HIRING_LEADS ?? 'on') === 'secondary',
       painLeads: (process.env.PAIN_LEADS ?? 'on') !== 'off',
       postedLimit: process.env.DISCOVERY_POSTED_LIMIT ?? '48h',   // how far back to search: 24h | 48h (any Nh) | week | month (owner, 12 Dec 2026: 24-48 h)
       // When the author's profile (location, company) is bought. with_post: with every post

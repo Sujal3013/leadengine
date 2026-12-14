@@ -29,7 +29,7 @@ every run since 2 Nov 2026.
 | `deploy/` | server: systemd service + timer, `setup-server.sh` (see `docs/handover/DEPLOY.md`) |
 | `.github/workflows/leads.yml` | the same run on GitHub Actions (13 Dec); state encrypted in the cache (`scripts/ops/gh-state.sh`). Server **or** Actions, never both |
 | `src/enrichment/` | email/phone engine + `sources/` (idle) |
-| `src/shared/` | retry, breaker, extract, phone, types |
+| `src/shared/` | retry, breaker, extract, phone, types, run report + summary (`run-report.ts`, `run-summary.ts`: what a run did, no names) |
 | `scripts/ops/` | daily run, installer, plist template, Apify usage |
 | `scripts/analysis/` | scorecard, prefilter eval, one-off reviews |
 | `inputs/` | `meta-ads-buyers.json` (current), `examples/`, `archive/` |

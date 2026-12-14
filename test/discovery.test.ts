@@ -426,3 +426,84 @@ test('hiring and pain signals become leads, and each can be switched off', async
     assert.deepEqual([t.posts.find((p) => p.post_id === '30')!.signal, t.posts.find((p) => p.post_id === '31')!.signal], ['hiring', 'pain']);
   }
 });
+
+test('HIRING_LEADS=secondary: a company hiring in-house is a secondary lead with its own priority; recruiters, on-site and big firms are not', async () => {
+  const hiring = rawPost('40', { name: 'Shop Co', country: 'AE', text: 'We are hiring a full-time paid media specialist to run our Meta ads', at: '2026-10-20T10:00:00.000Z' });
+  const recruiter = rawPost('41', { name: 'Jobs UAE', country: 'AE', text: 'Hiring a full-time media buyer for a client, apply here', at: '2026-10-20T11:00:00.000Z' });
+  const onsite = rawPost('42', { name: 'Cairo Co', country: 'AE', text: 'We are hiring a full-time media buyer based in Cairo', at: '2026-10-20T12:00:00.000Z' });
+  const mnc = rawPost('43', { name: 'Dentsu Gulf', country: 'AE', text: 'Dentsu is hiring a full-time paid social manager', at: '2026-10-20T13:00:00.000Z' });
+  const store = new PlanStore();
+  await discover({ store, spec, cfg: cfg({ hiringLeads: false, hiringSecondary: true }), llm: new FakeLlm(), fetchPosts: fetcher([hiring, recruiter, onsite, mnc]), now: () => new Date() });
+  const t = await store.load();
+  const v = (id: string) => t.posts.find((p) => p.post_id === id)!.verdict;
+  assert.deepEqual([v('40'), v('41'), v('42'), v('43')], ['hiring_lead', 'permanent_job', 'local_only', 'mnc_salaried']);
+  assert.equal(t.leads.length, 1);
+  const { leadView } = await import('../src/storage/layout.ts');
+  const { indexCandidates } = await import('../src/enrichment/engine.ts');
+  assert.equal(leadView(t.leads[0], t, indexCandidates(t)).priority, '3 - Hiring');
+  const { workbookRows } = await import('../src/sheet/gsheet.ts');
+  const w = workbookRows(t, 'x', new Date());
+  assert.deepEqual([w.leads.length, w.jobBoard.length, w.hiring.length], [0, 0, 1]);
+  const { postLeadRows } = await import('../src/db/leads-db.ts');
+  assert.deepEqual(postLeadRows(t, 'x').map((r) => [r.category, r.priority]), [['hiring', 3]]);
+  const { DROPPED_BECAUSE } = await import('../src/sheet/gsheet.ts');
+  assert.match(DROPPED_BECAUSE.hiring_lead, /HIRING LEAD/);
+});
+
+test('HIRING_LEADS=secondary: a buyer\'s own ask is never replaced by the same author\'s later in-house hire', async () => {
+  const ask = rawPost('50', { name: 'Shop Co', country: 'AE', text: 'Need a meta ads agency for our store', at: '2026-12-13T08:00:00.000Z' });
+  const hire = rawPost('51', { name: 'Shop Co', country: 'AE', text: 'We are hiring a full-time paid media specialist to run our Meta ads', at: '2026-12-13T10:00:00.000Z' });
+  const store = new PlanStore();
+  await discover({ store, spec, cfg: cfg({ hiringLeads: false, hiringSecondary: true }), llm: new FakeLlm(), fetchPosts: fetcher([ask, hire]), now: () => new Date('2026-12-13T12:00:00Z') });
+  const t = await store.load();
+  assert.equal(t.leads.length, 1);
+  assert.equal(t.leads[0].post_url, t.posts.find((p) => p.post_id === '50')!.post_url);
+});
+
+test('query_max_posts: a broad phrase gets its own lower cap; other phrases keep the usual one; a bad value is refused', async () => {
+  const asked: [string, number | undefined][] = [];
+  const fetchPosts = async (q: string, max?: number) => { asked.push([q, max]); return [] as Post[]; };
+  const own = { ...spec, locations: [], queries: ['looking for a freelance', 'freelance meta ads'], query_max_posts: { 'Looking for a  Freelance': 20 } };
+  await discover({ store: new PlanStore(), spec: own, cfg: cfg({ globalMaxPostsPerQuery: 50 }), llm: new FakeLlm(), fetchPosts, now: () => new Date() });
+  assert.deepEqual(asked.sort(), [['"freelance meta ads"', 50], ['"looking for a freelance"', 20]]);
+  const { validateSpec } = await import('../src/storage/workbook.ts');
+  assert.throws(() => validateSpec({ ...own, query_max_posts: { 'looking for a freelance': 0 } }), /whole number/);
+});
+
+test('Claude unavailable before the search: nothing is bought', async () => {
+  const { AiUnavailableError } = await import('../src/discovery/llm.ts');
+  const store = new PlanStore();
+  store.plan = (await (async () => { const s = new PlanStore(); await discover({ store: s, spec, cfg: cfg(), llm: new FakeLlm(), fetchPosts: fetcher([]), now: () => new Date() }); return s.plan; })())!;
+  const llm = Object.assign(new FakeLlm(), { ready: async () => { throw new AiUnavailableError('Claude API has no credits'); } });
+  const fetchPosts = fetcher([rawPost('60', { name: 'Shop Co', country: 'AE', text: 'Need a meta ads agency', at: '2026-10-20T10:00:00.000Z' })]);
+  await assert.rejects(discover({ store, spec, cfg: cfg(), llm, fetchPosts, now: () => new Date() }), /no credits/);
+  assert.equal(fetchPosts.calls, 0, 'no Apify call');
+});
+
+test('Claude unavailable mid-run: bought posts wait as needs_ai, the run fails, and the next run judges them without a new search', async () => {
+  const { AiUnavailableError } = await import('../src/discovery/llm.ts');
+  class DownLlm extends FakeLlm {
+    down = true;
+    async json<T>(req: any): Promise<{ data: T; usd: number }> {
+      if (this.down && !req.system.includes('search phrases')) throw new AiUnavailableError('Claude API has no credits');
+      return super.json<T>(req);
+    }
+  }
+  const llm = new DownLlm();
+  const posts = [
+    rawPost('61', { name: 'Shop Co', country: 'AE', text: 'Need a meta ads agency for our store', at: '2026-10-20T10:00:00.000Z' }),
+    rawPost('62', { name: 'Glow Co', country: 'AE', text: 'Recommend a meta ads agency please', at: '2026-10-20T11:00:00.000Z' }),
+  ];
+  const store = new PlanStore();
+  await assert.rejects(discover({ store, spec, cfg: cfg(), llm, fetchPosts: fetcher(posts), now: () => new Date() }), /no credits/);
+  let t = await store.load();
+  assert.deepEqual(t.posts.map((p) => p.verdict), ['needs_ai', 'needs_ai']);
+  assert.equal(t.leads.length, 0);
+
+  llm.down = false;
+  const again = fetcher([]);
+  await discover({ store, spec, cfg: cfg(), llm, fetchPosts: again, now: () => new Date() });
+  t = await store.load();
+  assert.deepEqual(t.posts.map((p) => p.verdict).sort(), ['keep', 'keep']);
+  assert.equal(t.leads.length, 2);
+});

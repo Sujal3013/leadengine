@@ -134,8 +134,9 @@ ones only new and changed leads.
 
 ## GitHub Actions (instead of a server, 13 Dec 2026)
 
-`.github/workflows/leads.yml` runs the same `scripts/ops/run.sh` on GitHub's runners at 04:00 and
-16:00 UTC (09:30 / 21:30 IST). No server to pay for or patch.
+`.github/workflows/leads.yml` runs the same `scripts/ops/run.sh` on GitHub's runners at 04:07 and
+16:07 UTC (09:37 / 21:37 IST; minute 7, not 0: GitHub drops scheduled runs at the top of the hour
+under load, and the first 09:30 run on 14 Dec 2026 never started). No server to pay for or patch.
 
 | Piece | How it works |
 |---|---|
@@ -182,6 +183,21 @@ ones only new and changed leads.
 | Pause | Actions -> leads -> `...` -> Disable workflow |
 | Read a run's full log or open its Excel | Download the run's `run-output-...` artifact, unzip, then `bash scripts/ops/gh-state.sh unpack run-output.enc ~/Downloads/leadengine-run` (asks for `STATE_KEY`); files land in `~/Downloads/leadengine-run/output/` |
 | Full console output | Once the repo is private: Settings -> Secrets and variables -> Actions -> Variables -> `RUN_CONSOLE` = `full` |
+
+### Reading a run (14 Dec 2026)
+
+Open the run (Actions -> leads -> the run). Two places, both without names (public repo):
+
+| Where | What it shows |
+|---|---|
+| **Summary** tab of the run (top of the page) | Tables: result and steps, the window, every new lead (kind: buyer / agency / job board / hiring / job, tier, country, what they want, post age, email / phone found), why posts and jobs were dropped in plain words, posts and leads per phrase (folded), jobs per market, money (Apify and Claude, posts and jobs, the run budget, Apify's month), the Sheet's new row numbers per tab, the database and the Excel copy |
+| The **Run** step's log | The same as text at the end ("RUN SUMMARY"), the phrase table folded; before it the step lines with each step's time, the verdict counts and what the Sheet received |
+| Annotations (top of the run page) | Red: a failed step, Sheet or database not updated. Yellow: Apify limit reached or money low, a search cut short by the budget. Blue: catch-up, no new leads |
+
+Names, profiles and companies are only in the Google Sheet, the database and the encrypted `run-output` artifact.
+Each step writes its part to `output/logs/run-report-<stamp>.json` (`src/shared/run-report.ts`); the summary is
+`scripts/ops/run-summary.ts` (`src/shared/run-summary.ts`), run by `run.sh` after the steps. It runs on a server too
+(the text part).
 
 ### Limits to know
 

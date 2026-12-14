@@ -25,7 +25,7 @@ import type { InputSpec } from '../storage/workbook.ts';
 import { activityId, authorPage, dedupeKey, normUrl, type FetchIndexPosts, type FetchLatestPosts, type FetchPosts, type FetchProfiles, type Post } from './apify.ts';
 import { classify, type GateResult } from './gate.ts';
 import { prefilter, score } from './intent.ts';
-import type { Llm } from './llm.ts';
+import { AiUnavailableError, type Llm } from './llm.ts';
 import { countryCodes, mentionedTarget, resolve, structuredSignals, targetPlaces, type Place } from './location.ts';
 import { isPlaceBound, keywordSetsOf, makePlan, type Plan } from './planner.ts';
 
@@ -88,6 +88,7 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
 
   // 1. plan
   let plan = d.replan ? null : d.store.plan;
+  const planMadeNow = !plan;
   if (!plan) {
     const r = await makePlan(d.llm, d.spec, dc.plannerModel, { placeBound: dc.queryLimit, locationFree: dc.globalQueryLimit }, d.now());
     plan = r.plan;
@@ -96,13 +97,21 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
     log(`plan: ${plan.queries.length} queries, targets ${plan.targets.map((x) => x.city ? `${x.country}/${x.city}` : x.country).join(', ') || 'anywhere'}`);
   }
 
+  // Claude must work before any post is bought: with no credits the posts would be paid for and
+  // then left unjudged (14 Dec 2026). A plan made just now proved it already.
+  if (d.fetch !== false && !planMadeNow) await d.llm.ready?.(dc.gateModel);
+
   // Discovery may use at most half of what is left of today's budget: enrichment needs the rest.
   const dayStart = new Date(d.now());
   dayStart.setUTCHours(0, 0, 0, 0);
   const dayLeft = d.cfg.dailySpendCapUsd - t.spend.filter((s) => Date.parse(s.at) >= dayStart.getTime()).reduce((a, s) => a + s.usd, 0);
   const history = queryHistory(t.posts);
+  // The input's own cap for a phrase (query_max_posts) wins when lower. Owner's option C, 14 Dec
+  // 2026: "looking for a freelance" and "hiring a freelance" filled their 50 posts with developers
+  // and designers (81 of 95 off topic, 2 leads, on 13 Dec); 20 keeps their few leads for less.
+  const capOf = new Map(Object.entries(d.spec.query_max_posts ?? {}).map(([q, n]) => [phraseKey(q), n]));
   const postsFor = (q: string) => {
-    const base = isPlaceBound(q) ? dc.maxPostsPerQuery : dc.globalMaxPostsPerQuery;
+    const base = Math.min(isPlaceBound(q) ? dc.maxPostsPerQuery : dc.globalMaxPostsPerQuery, capOf.get(phraseKey(q)) ?? Infinity);
     return dc.queryYield && isProvenDry(history.get(q)) ? Math.min(base, dc.queryYieldMinPosts) : base;
   };
   const queries: string[] = [];
@@ -202,18 +211,37 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
     for (const rec of again) fresh.push({ post: postFromRec(rec), rec });
     log(`rejudge: ${again.length} stored posts`);
   }
-  // Posts whose profile lookup failed last time get it now, with every run.
-  const stuck = t.posts.filter((p) => p.verdict === 'needs_profile' && !fresh.some((f) => f.rec === p));
+  // Posts whose profile lookup failed last time get it now, with every run; so do posts the AI
+  // could not read because Claude was unavailable (needs_ai: no Apify call, AI cost only).
+  const stuck = t.posts.filter((p) => (p.verdict === 'needs_profile' || p.verdict === 'needs_ai') && !fresh.some((f) => f.rec === p));
   for (const rec of stuck) fresh.push({ post: postFromRec(rec), rec });
-  if (stuck.length) log(`${stuck.length} posts still waiting for their author's profile`);
+  if (stuck.length) log(`${stuck.length} posts from earlier runs still waiting for their author's profile or the AI`);
 
   // 3 + 4. gate and location, newest post first
   fresh.sort((a, b) => b.post.postedAt.localeCompare(a.post.postedAt));
   const phrases = d.spec.keywords ?? [];
   const places = targetPlaces(d.spec.locations ?? [], plan.targets);
   const waiting: Waiting = new Map();
-  await pool(fresh.map(({ post, rec }) => () => judge(d, plan!, phrases, places, post, rec, spend, d.fetchProfiles ? waiting : undefined)), dc.gateConcurrency);
+  // Claude unavailable mid-run: the posts not judged yet wait (needs_ai) instead of each being
+  // marked "AI could not judge" for good; the run then fails, so it alerts and is caught up.
+  let aiDown: AiUnavailableError | null = null;
+  await pool(fresh.map(({ post, rec }) => async () => {
+    if (aiDown) return void Object.assign(rec, { verdict: 'needs_ai', reason: aiDown.message });
+    try {
+      await judge(d, plan!, phrases, places, post, rec, spend, d.fetchProfiles ? waiting : undefined);
+    } catch (e) {
+      if (!(e instanceof AiUnavailableError)) throw e;
+      aiDown ??= e;
+      Object.assign(rec, { verdict: 'needs_ai', reason: e.message });
+    }
+  }), dc.gateConcurrency);
   await checkpoint();
+  if (aiDown) {
+    const n = fresh.filter((f) => f.rec.verdict === 'needs_ai').length;
+    log(`${n} posts wait for the AI (next run): ${(aiDown as AiUnavailableError).message}`);
+    await saving;
+    throw aiDown;
+  }
 
   // 4b. PROFILE_FETCH=after_gate: the authors of the posts that passed, looked up in one batch,
   // then only the location part of the verdict is decided again (no new AI call).
@@ -254,22 +282,32 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
   // 5. leads: one per author, holding their newest qualifying post
   const byUrl = new Map(t.leads.map((l) => [normalizeUrl(l.linkedin_url), l]));
   const newPeople: LeadRec[] = [];
-  const leadPost = new Map(t.posts.filter((p) => p.lead_id && (p.verdict === 'keep' || p.verdict === 'job_board')).map((p) => [p.post_url, p.verdict]));
+  const leadPost = new Map(t.posts.filter((p) => p.lead_id && p.verdict in KIND_RANK).map((p) => [p.post_url, p.verdict]));
   for (const { post, rec } of fresh) {
-    // Buyers' posts are leads; job board posts are secondary leads (owner, 3 Dec 2026).
-    if (rec.verdict === 'keep' || (rec.verdict === 'job_board' && dc.jobBoardLeads)) {
+    // Buyers' posts are leads; job board posts (owner, 3 Dec 2026) and in-house hires
+    // (HIRING_LEADS=secondary, 14 Dec 2026) are secondary leads.
+    if (rec.verdict === 'keep' || (rec.verdict === 'job_board' && dc.jobBoardLeads) || rec.verdict === 'hiring_lead') {
       const url = normalizeUrl(post.author.url);
       const existing = byUrl.get(url);
       if (existing) {
-        // A buyer's own ask is never replaced by the same person's job board post.
-        const downgrade = rec.verdict === 'job_board' && leadPost.get(existing.post_url ?? '') === 'keep';
+        // A buyer's own ask is never replaced by the same person's job board post or in-house hire.
+        const kind = rec.verdict;
+        const was = KIND_RANK[leadPost.get(existing.post_url ?? '') ?? ''] ?? 0;
+        const downgrade = (KIND_RANK[kind] ?? 0) < was;
+        const upgrade = (KIND_RANK[kind] ?? 0) > was;
         rec.verdict = 'repeat_author';
         rec.lead_id = existing.id;
-        // A newer qualifying post replaces the older one on the lead.
-        if (!downgrade && post.postedAt && post.postedAt > (existing.posted_at ?? '')) {
+        // A newer qualifying post replaces the older one on the lead, and a stronger kind (a buyer's
+        // ask over a job board post or an in-house hire) replaces a weaker one even when older.
+        if (upgrade || (!downgrade && post.postedAt && post.postedAt > (existing.posted_at ?? ''))) {
           Object.assign(existing, { post_url: post.url, post_text: post.text, posted_at: post.postedAt, score: Math.max(existing.score, rec.buyer_score) });
+          leadPost.set(post.url, kind);
         }
       } else {
+        // Known at once, so a later post of the same author in this batch is ranked against it
+        // (before 14 Dec 2026 only leads of earlier runs were: a buyer's ask and the same
+        // person's job board post found together could end with the job board post on the lead).
+        leadPost.set(post.url, rec.verdict);
         rec.lead_id = addLead(t, leadFromPost(post, rec), d.now());
         const lead = t.leads.find((l) => l.id === rec.lead_id)!;
         byUrl.set(url, lead);
@@ -303,7 +341,12 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
   return report;
 }
 
-type Waiting = Map<PostRec, { post: Post; g: GateResult; kind: 'keep' | 'job_board' }>;
+/** The verdicts that make a lead: a buyer's own ask, then the secondary kinds. */
+type LeadKind = 'keep' | 'job_board' | 'hiring_lead';
+/** When one author has several qualifying posts, the lead holds the strongest kind. */
+const KIND_RANK: Record<string, number> = { keep: 3, job_board: 2, hiring_lead: 1 };
+
+type Waiting = Map<PostRec, { post: Post; g: GateResult; kind: LeadKind }>;
 
 async function judge(d: DiscoverDeps, plan: Plan, phrases: string[], places: Place[], post: Post, rec: PostRec, spend: (s: string, usd: number) => void, waiting?: Waiting): Promise<void> {
   const dc = d.cfg.discovery;
@@ -365,6 +408,8 @@ async function judge(d: DiscoverDeps, plan: Plan, phrases: string[], places: Pla
     }
   } catch (e: any) {
     setLoc(pre);
+    // Claude down for every post (no credits, key rejected): the caller stops and the post waits.
+    if (e instanceof AiUnavailableError) throw e;
     return void Object.assign(rec, { verdict: 'unclassified', reason: String(e?.message ?? e).slice(0, 200) });
   }
   Object.assign(rec, {
@@ -378,7 +423,8 @@ async function judge(d: DiscoverDeps, plan: Plan, phrases: string[], places: Pla
   const content = contentVerdict(dc, g);
   // A buyer's post (content null) or a job board post (a secondary lead) is decided by where
   // the author and the work are: job boards from excluded countries are dropped like any post.
-  const kind = content === null ? 'keep' : content === 'job_board' && dc.jobBoardLeads ? 'job_board' : null;
+  // HIRING_LEADS=secondary: a company's own in-house hire is a third kind, checked the same way.
+  const kind: LeadKind | null = content === null ? 'keep' : content === 'job_board' && dc.jobBoardLeads ? 'job_board' : content === 'hiring_lead' ? 'hiring_lead' : null;
   // PROFILE_FETCH=after_gate: the post came without its author's profile. A post that passed
   // every content check needs it to decide the location; it waits for the batch lookup.
   if (kind && waiting && dc.profileFetch === 'after_gate' && !post.author.profiled) {
@@ -392,7 +438,7 @@ async function judge(d: DiscoverDeps, plan: Plan, phrases: string[], places: Pla
 }
 
 /** The final verdict of a post that passed the content checks, once its location is known. */
-const located = (kind: 'keep' | 'job_board', where: string) => (where === 'keep' ? kind : where);
+const located = (kind: LeadKind, where: string) => (where === 'keep' ? kind : where);
 
 export interface QueryHistory { posts: number; leads: number; days: number }
 
@@ -409,6 +455,9 @@ export function queryHistory(posts: PostRec[]): Map<string, QueryHistory> {
   }
   return out;
 }
+
+/** A phrase as written in the input or as searched ("\"looking for a freelance\""): unquoted, lower case, single spaces. */
+const phraseKey = (q: string) => q.replace(/"/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
 /** A phrase searched on 2+ days, 40+ posts, never a lead (QUERY_YIELD=on gives it fewer posts). */
 export const isProvenDry = (h: QueryHistory | undefined) => !!h && h.days >= 2 && h.posts >= 40 && h.leads === 0;
@@ -436,6 +485,30 @@ const SECOND_LOOK = new Set(['off_topic', 'not_buyer', 'low_score', 'other_platf
  * passes every content check. Same rules as always; the AI answers, the code decides.
  */
 export function contentVerdict(dc: Config['discovery'], g: GateResult): string | null {
+  const v = baseVerdict(dc, g);
+  return dc.hiringSecondary ? asHiringLead(dc, g, v) : v;
+}
+
+/**
+ * HIRING_LEADS=secondary (owner, 14 Dec 2026): the author's own company hiring an employee for
+ * this work becomes a secondary lead (hiring_lead), to be pitched a freelancer or agency instead.
+ * A recruiter's or jobs page's role stays a job (the DM would reach the recruiter, not the
+ * company), and a hire the team could not take on (on-site elsewhere, another language, another
+ * ad platform only) is dropped as it would be for a buyer. A big company's salaried hire
+ * (mnc_salaried) never gets here: the owner ruled those out on 3 Dec 2026.
+ */
+function asHiringLead(dc: Config['discovery'], g: GateResult, v: string | null): string | null {
+  if (v !== 'permanent_job' && v !== 'hiring_off') return v;
+  if (g.author_role === 'job_board_or_recruiter') return v;
+  if (g.local_provider_required && (g.required_country ?? '').trim().toUpperCase() !== dc.homeCountry) return 'local_only';
+  if (otherLanguage(g.languages_required, dc.okLanguages)) return 'language_required';
+  if (g.other_platform_only) return 'other_platform';
+  if (g.author_role === 'seller' || g.self_promo || g.lead_type === 'seller') return 'self_promo';
+  if (g.author_role === 'job_seeker') return 'not_buyer';
+  return 'hiring_lead';
+}
+
+function baseVerdict(dc: Config['discovery'], g: GateResult): string | null {
   const s = score(g.checks, g.lead_type);
   const outside = g.checks?.wants_outside_help === true;
   // A big company hiring an employee (full-time, or salaried on contract / fixed-term) is not a

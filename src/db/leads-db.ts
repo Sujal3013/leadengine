@@ -12,15 +12,15 @@ import { createHash } from 'node:crypto';
 import type { CandidateIndex } from '../enrichment/engine.ts';
 import { indexCandidates } from '../enrichment/engine.ts';
 import type { JobsState } from '../jobs/rules.ts';
-import { leadView } from '../storage/layout.ts';
+import { HIRING_PRIORITY, leadView } from '../storage/layout.ts';
 import type { Tables } from '../storage/store.ts';
 
 /** Column name -> Postgres type. Order is the table's column order; new ones go at the end. */
 export const COLUMNS = {
   lead_key: 'text',
   source: 'text',          // post | job | manual
-  category: 'text',        // buyer | agency_partnership | job_board | job | manual
-  priority: 'integer',     // 1 = a buyer's own ask, 2 = a job board / recruiter post (owner, 3 Dec 2026)
+  category: 'text',        // buyer | agency_partnership | job_board | hiring (in-house hire, HIRING_LEADS=secondary) | job | manual
+  priority: 'integer',     // 1 = a buyer's own ask, 2 = a job board / recruiter post (owner, 3 Dec 2026), 3 = an in-house hire (14 Dec)
   name: 'text',
   headline: 'text',
   company: 'text',
@@ -65,10 +65,10 @@ export function postLeadRows(t: Tables, search: string, idx: CandidateIndex = in
     const v = leadView(l, t, idx);
     const p = t.posts.find((x) => x.lead_id === l.id && x.post_url === l.post_url) ?? t.posts.find((x) => x.lead_id === l.id && x.verdict === 'keep');
     const source = p ? 'post' : 'manual';
-    const category = !p ? 'manual' : v.priority === '2 - Job board' ? 'job_board' : v.lead_type === 'agency_partnership' ? 'agency_partnership' : 'buyer';
+    const category = !p ? 'manual' : v.priority === '2 - Job board' ? 'job_board' : v.priority === HIRING_PRIORITY ? 'hiring' : v.lead_type === 'agency_partnership' ? 'agency_partnership' : 'buyer';
     return withHash({
       lead_key: l.post_url || l.linkedin_url, source, category,
-      priority: v.priority === '2 - Job board' ? 2 : v.priority ? 1 : null,
+      priority: v.priority === '2 - Job board' ? 2 : v.priority === HIRING_PRIORITY ? 3 : v.priority ? 1 : null,
       name: str(v.name), headline: str(p?.headline), company: str(v.company), country: str(v.country),
       profile_url: str(l.linkedin_url), company_url: null, post_url: str(l.post_url), last_post_url: str(l.last_post_url),
       emails: str(v.emails), phones: str(v.phones), looking_for: str(v.looking_for), lead_type: str(v.lead_type), job_title: null,

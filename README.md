@@ -110,6 +110,7 @@ added to the same file (`inputs/examples/example.json`), and they are enriched a
 | `locations` | recommended | cities, countries or regions (`Dubai`, `UAE`, `GCC`). Only authors based there become leads |
 | `exclude_locations` | no | countries to leave out, anywhere else counts (`["India", "Pakistan"]`) |
 | `queries` | no | exact phrases to search, each as one quoted phrase, instead of the planner's queries (`inputs/meta-ads-buyers.json`). Not part of the workbook's identity, so phrases can be added or dropped run to run. See `node scripts/analysis/scorecard.ts` for what each one brought |
+| `query_max_posts` | no | phrase -> most posts it may bring, when lower than `DISCOVERY_GLOBAL_MAX_POSTS` (e.g. `{"looking for a freelance": 20}`): for broad openings that fill up with other trades. Matched without quotes, case or extra spaces. Not part of the workbook's identity |
 | `leads[]` | no | people you already have. Only `linkedin_url` is required per lead |
 | `leads[].first_name`, `last_name`, `company` / `company_domain` | recommended | BetterContact needs name + company. FullEnrich can work from the LinkedIn URL alone |
 | `leads[].country` | recommended | ISO code (`AE`, `US`, `GB`…). Lets bare phone numbers be read correctly |
@@ -553,6 +554,7 @@ The **Location Evidence** column shows every vote, plus `post:AE` when the work'
 | `repeat_author` | a buyer already in the workbook (one lead per person; a newer qualifying post replaces the older one on the lead) |
 | `off_topic` | the whole post is about something else (relevance below `MIN_RELEVANCE`) |
 | `hiring_off` · `pain_off` | a hiring or pain signal while `HIRING_LEADS` / `PAIN_LEADS` is `off` |
+| `hiring_lead` | `HIRING_LEADS=secondary`: the author's own company hires an employee for the work. A secondary lead (Priority `3 - Hiring`, Sheet tab "Hiring Leads (in-house)", database category `hiring`), to be pitched a freelancer or agency instead of a hire. Recruiters' and jobs pages' roles stay `permanent_job`; on-site elsewhere, another language or another ad platform are dropped as for buyers; big companies' salaried hires stay `mnc_salaried` |
 | `job_board` | a jobs page or recruiter posting another company's role |
 | `not_buyer` · `self_promo` | not someone who will buy the service (job seekers, sellers) |
 | `low_score` | a buyer, but under `MIN_INTENT_POINTS` |
@@ -588,7 +590,7 @@ page, or if the lookup fails, the qualifying post is used. `LAST_POST_LOOKUP=off
 | `DISCOVERY_GLOBAL_MAX_POSTS` | 20 | posts per location-free query (most authors are elsewhere, so more are needed) |
 | `MIN_RELEVANCE` | 40 | minimum relevance of the whole post to the service and phrases (in-house hiring for exactly this work scores 80+) |
 | `INDEX_SOURCE`, `INDEX_QUERY_LIMIT` | on, 20 | the UAE (target-country) index and how many keyword sets it searches |
-| `HIRING_LEADS`, `PAIN_LEADS` | on, on | whether a company hiring in-house for this work, and an owner describing the problem, count as leads |
+| `HIRING_LEADS`, `PAIN_LEADS` | on, on | whether a company hiring in-house for this work, and an owner describing the problem, count as leads. `HIRING_LEADS=secondary` (owner, 14 Dec 2026; the GitHub run uses it): in-house hires become secondary leads in their own tab (`hiring_lead`) |
 | `LOCATION_MATCH` | author_or_post | `author` = only where the author is based |
 | `LOCATION_MIN_CONFIDENCE` | 0.5 | minimum confidence in the author's location |
 | `LOCATION_UNKNOWN` | reject | `keep` = also take buyers whose location cannot be found |

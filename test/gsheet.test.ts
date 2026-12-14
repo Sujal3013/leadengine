@@ -129,7 +129,7 @@ test('job rows: leads keep their saved row, dropped jobs get plain words and the
 test('job rows to the Sheet: a failed call marks nothing, so the next sync sends them; then nothing is resent', async () => {
   const sent = new SentLog(null);
   const bad = fakeSheet({ secret: 'other' });
-  await assert.rejects(syncJobs({ url: 'u', secret: 's3cret', fetchImpl: bad.fetchImpl }, jobsState(), sent));
+  await assert.rejects(syncJobs({ url: 'u', secret: 's3cret', fetchImpl: bad.fetchImpl }, jobsState(), sent, { now: new Date('2026-12-13T12:00:00Z') }));
 
   const s = fakeSheet();
   const cfg: SheetConfig = { url: 'u', secret: 's3cret', fetchImpl: s.fetchImpl };

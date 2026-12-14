@@ -38,6 +38,7 @@ MAX_HOURS="$(setting RUN_WINDOW_MAX_HOURS 48)"    # catch-up never reaches furth
 [[ "$MAX_HOURS" =~ ^[0-9]+$ ]] && (( MAX_HOURS >= HOURS && MAX_HOURS <= 168 )) || { echo "RUN_WINDOW_MAX_HOURS must be $HOURS-168, got \"$MAX_HOURS\""; exit 1; }
 CATCH_UP="$(setting RUN_CATCH_UP on)"             # off = always exactly the last RUN_WINDOW_HOURS
 CONSOLE="$(setting RUN_CONSOLE full)"             # steps = only the "== " step lines on screen (the log file keeps everything)
+STEP_LINES='/^== |^discovery: |^jobs: |^judged [0-9]+: |^google sheet( <-|: job rows)|^sheet copy <- |^database <- |^apify: |^(database sync|sheet copy) failed|^Google Sheet (sync failed|refused)/{ print; fflush() }'
 JOBS="$(setting RUN_JOBS on)"                     # off = posts only
 HC="$(setting HEALTHCHECK_URL '')"
 export APIFY_RUN_BUDGET_USD="$(setting APIFY_RUN_BUDGET_USD 2)"
@@ -46,6 +47,9 @@ mkdir -p output/logs
 STAMP="$(date +%F-%H%M%S)"  # one log per run, even for two runs in one minute
 LOG="output/logs/run-$STAMP.log"
 export APIFY_RUN_BUDGET_FILE="output/logs/run-budget-$STAMP.json"
+# What each step did (counts, reasons, money; no names), read by the summary at the end.
+export RUN_REPORT_FILE="output/logs/run-report-$STAMP.json"
+STEPS_FILE="output/logs/run-steps-$STAMP.txt"   # "<step> <exit code> <seconds>", one line per try
 
 ping_hc() {  # ping_hc [start|fail|""] [file to send]
   [ -n "$HC" ] || return 0
@@ -70,12 +74,16 @@ RETRY_MIN="$(setting RUN_RETRY_DELAY_MIN 15)"      # minutes to wait before that
 [[ "$RETRIES" =~ ^[0-9]+$ && "$RETRY_MIN" =~ ^[0-9]+$ ]] || { echo "RUN_RETRIES and RUN_RETRY_DELAY_MIN must be whole numbers"; exit 1; }
 
 say() { echo "== $(date '+%F %T %Z') $*"; }
-step() {  # step <name> <command...>: run it, say how it ended, return its exit code
+step() {  # step <name> <command...>: run it, say how it ended and how long it took, return its exit code
   local name="$1"; shift
+  local t0; t0="$(date +%s)"
   say "$name"
   "$@"
   local code=$?
-  [ $code -ne 0 ] && say "$name FAILED (exit $code)"
+  local secs=$(( $(date +%s) - t0 ))
+  echo "$name $code $secs" >> "$STEPS_FILE"
+  if [ $code -ne 0 ]; then say "$name FAILED (exit $code) after $(( secs / 60 )) min $(( secs % 60 )) s"
+  else say "$name ok ($(( secs / 60 )) min $(( secs % 60 )) s)"; fi   # never "done": the outcome is read from the last "done" line
   return $code
 }
 
@@ -126,7 +134,7 @@ ping_hc start
     node scripts/ops/apify-usage.ts
     usage=$?
     PAID=yes
-    if [ $usage -eq 2 ]; then PAID=no; say "Apify monthly limit reached: posts and jobs skipped, the sync still runs"; fi
+    if [ $usage -eq 2 ]; then PAID=no; echo "apify-limit 0 0" >> "$STEPS_FILE"; say "Apify monthly limit reached: posts and jobs skipped, the sync still runs"; fi
 
     TODO=()
     [ "$PAID" = yes ] && TODO+=(posts)
@@ -155,10 +163,24 @@ ping_hc start
     (( attempt > 0 )) && [ ${#FAILED[@]} -eq 0 ] && say "all steps OK after $attempt retry"
   fi
   if [ ${#FAILED[@]} -eq 0 ]; then say "done"; else say "done with failures: ${FAILED[*]}"; fi
-} 2>&1 | tee -a "$LOG" | if [ "$CONSOLE" = steps ]; then awk '/^== /{ print; fflush() }'; else cat; fi
+} 2>&1 | tee -a "$LOG" | if [ "$CONSOLE" = steps ]; then awk "$STEP_LINES"; else cat; fi
 # RUN_CONSOLE=steps: on a public repo's Actions page anyone can read the console, and the full log
-# names the people behind the posts. Their names stay in the log file only.
+# names the people behind the posts. Their names stay in the log file only. The console keeps the
+# lines that carry counts and money, never names (14 Dec 2026: the first GitHub run showed only
+# "== posts", and why it made 1 lead could not be read without decrypting the log): the step lines,
+# each phrase's post count (the data for dropping dry phrases), the verdict counts per step, what
+# the Sheet / database / copy received, and Apify's spend. Job lines naming a company ("  + US |")
+# and anything else stay out.
 # tee runs the block in a subshell: the outcome is read back from the log's last "done" line.
+FAILED_STEPS="$(grep '^== .* done' "$LOG" | tail -n 1 | sed -n 's/.*done with failures: //p')"
+# The run summary (scripts/ops/run-summary.ts): leads by kind, the funnel with plain drop reasons,
+# phrases, money, the Sheet rows, step times, and on GitHub the run page's summary and annotations.
+# Built from counts only, so it is printed whole on the public console. It never fails the run.
+if command -v node >/dev/null; then
+  env RUN_STEPS_FILE="$STEPS_FILE" RUN_START="$RUN_START" RUN_POSTS_FROM="$POSTS_FROM" RUN_JOBS_FROM="$JOBS_FROM" \
+    RUN_WINDOW_HOURS="$HOURS" RUN_JOBS="$JOBS" RUN_FAILED="$FAILED_STEPS" \
+    node scripts/ops/run-summary.ts "$RUN_REPORT_FILE" 2>&1 | tee -a "$LOG"
+fi
 if grep '^== .* done' "$LOG" | tail -n 1 | grep -q 'done with failures:'; then
   tail -c 10000 "$LOG" > "$LOG.tail"; ping_hc fail "$LOG.tail"; rm -f "$LOG.tail"
   command -v osascript >/dev/null && osascript -e "display notification \"Run failed. See $LOG\" with title \"leadengine\"" >/dev/null 2>&1

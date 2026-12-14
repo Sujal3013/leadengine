@@ -9,11 +9,12 @@
 // Sheet: tab "Jobs - Freelance & Contract", new rows highlighted.
 import { readFile, writeFile } from 'node:fs/promises';
 import { countryCodes } from '../discovery/location.ts';
-import { ClaudeLlm } from '../discovery/llm.ts';
+import { AiUnavailableError, ClaudeLlm } from '../discovery/llm.ts';
 import { JOBS_FILTERED_TAB, JOBS_TAB, SENT_FILE, SentLog, stamp, syncJobs, upsertTab } from '../sheet/gsheet.ts';
 import { loadConfig } from '../config.ts';
 import { ApifyRunError, apifyRun, readDataset } from '../shared/apify-run.ts';
 import { RunBudget } from '../shared/budget.ts';
+import { addToReport } from '../shared/run-report.ts';
 import type { InputSpec } from '../storage/workbook.ts';
 import { companyKeys, jobContactEmails, jobFit, jobPrefilter, JOB_SYSTEM, JobSchema, jobUserText, jobVerdict, keptCompanies, marksToSend, type JobRead, type JobsState } from './rules.ts';
 
@@ -56,11 +57,14 @@ const budget = RunBudget.fromEnv();
 // lower guess (the Starter price) let a full answer cost twice the budget (3 Dec 2026, when the
 // account went back to the free plan mid-day).
 const JOB_USD = Math.max(Number(env.APIFY_USD_PER_JOB ?? 0.002) || 0.002, 0.002);
+// Per market, for the run report (scripts/ops/run-summary.ts).
+const markets: { name: string; jobs: number; usd: number; per: number; note?: string }[] = [];
 async function fetchGeo(name: string, geo: string): Promise<any[]> {
   // Jobs per keyword shrink so that even a full answer (every keyword at its limit) fits.
   const per = Math.min(PER_KEYWORD, Math.floor((budget.left() + 1e-9) / (KEYWORDS.length * JOB_USD)));
   if (per < 1) {
     console.log(`  ${name}: skipped, Apify run budget used ($${budget.used.toFixed(2)} of $${budget.limit})`);
+    markets.push({ name, jobs: 0, usd: 0, per: 0, note: 'skipped: run budget used' });
     return [];
   }
   const urls = KEYWORDS.map((k) => `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(`"${k}"`)}&f_JT=C%2CP%2CT&f_TPR=${TPR}&sortBy=DD&geoId=${geo}`);
@@ -69,12 +73,14 @@ async function fetchGeo(name: string, geo: string): Promise<any[]> {
     const r = await apifyRun('curious_coder~linkedin-jobs-scraper', { urls, limitPerSource: per, scrapeCompany: false }, { token: env.APIFY_TOKEN });
     budget.add(Math.max(r.usd, r.items.length * JOB_USD));
     console.log(`  ${name}: ${r.items.length} jobs, $${r.usd.toFixed(3)} (up to ${per} per keyword; run budget $${budget.used.toFixed(2)} of $${budget.limit})`);
+    markets.push({ name, jobs: r.items.length, usd: Math.max(r.usd, r.items.length * JOB_USD), per });
     return r.items;
   } catch (e: any) {
     // Whatever the failure, the money counts: the run's own cost when known, else the worst case.
     budget.add(e instanceof ApifyRunError ? Math.max(e.usd, 0) || worst : worst);
     const later = e instanceof ApifyRunError && e.datasetId ? ` · its jobs can be read later: --from-datasets=${e.datasetId}` : '';
     console.log(`  ${name}: failed (${String(e?.message ?? e).slice(0, 160)})${later}`);
+    markets.push({ name, jobs: 0, usd: e instanceof ApifyRunError ? Math.max(e.usd, 0) || worst : worst, per, note: 'failed: ' + String(e?.message ?? e).slice(0, 120) });
     return [];
   }
 }
@@ -88,7 +94,19 @@ for (const id of fromDatasets) {
   console.log(`  dataset ${id}: ${got.length} jobs (already paid for)`);
   items.push(...got);
 }
-if (!process.argv.includes("--no-fetch") && !fromDatasets.length) for (const [name, geo] of Object.entries(GEOS)) if (!only || only.includes(name)) items.push(...await fetchGeo(name, geo));
+const llm = new ClaudeLlm(env.ANTHROPIC_API_KEY);
+const GATE_MODEL = env.GATE_MODEL ?? 'claude-haiku-5-5';
+const fetching = !process.argv.includes('--no-fetch') && !fromDatasets.length;
+// Claude must work before Apify bills a single job: with no credits every job bought would be
+// left unjudged (14 Dec 2026, when the credits ran out). One tiny call, a fraction of a cent.
+if (fetching) {
+  try { await llm.ready(GATE_MODEL); } catch (e: any) {
+    console.error(`jobs: not searched, ${e?.message ?? e}`);
+    await addToReport('jobs', { window: TPR, fetched: 0, new: 0, judged: 0, markets: [], verdicts: {}, ai_usd: 0, apify_usd: 0, leads: [], error: String(e?.message ?? e).slice(0, 200) });
+    process.exit(1);
+  }
+}
+if (fetching) for (const [name, geo] of Object.entries(GEOS)) if (!only || only.includes(name)) items.push(...await fetchGeo(name, geo));
 // Jobs already in the sheet, so a re-check that drops one can mark it there.
 const legacy: JobsState = await readFile('output/jobs-leads.v1.json', 'utf8').then(JSON.parse).catch(() => ({ jobs: {} }));
 const before = new Set([...Object.values(state.jobs), ...Object.values(legacy.jobs)].filter((x) => x.verdict === 'keep').map((x) => x.id));
@@ -110,15 +128,18 @@ const fresh = [...new Map([...pending, ...stored].map((j) => [String(j.id), j]))
 console.log(`jobs: ${items.length} fetched, ${added} new, ${fresh.length} to judge`);
 
 // 2. judge
-const llm = new ClaudeLlm(env.ANTHROPIC_API_KEY);
 // Companies already kept (by jobs not being judged now): a second job from one of them is
 // the same DM, so it goes to the Filtered Out tab instead of the leads tab.
 const judgingNow = new Set(fresh.map((j) => String(j.id)));
 const keptBy = keptCompanies(Object.values(state.jobs).filter((x) => !judgingNow.has(x.id)));
 let usd = 0;
 let judged = 0;
+// Claude unavailable mid-run (no credits, key rejected): the jobs not judged yet stay "unjudged"
+// and are judged by the next run with no new Apify cost; this step then fails, so the run alerts.
+let aiDown: AiUnavailableError | null = null;
 async function judge(j: any): Promise<void> {
   const id = String(j.id);
+  if (aiDown) return;
   // Free word rules first: internships and plain full-time jobs never reach the AI.
   const pre = jobPrefilter(j);
   if (pre) {
@@ -127,10 +148,11 @@ async function judge(j: any): Promise<void> {
   }
   let g: JobRead;
   try {
-    const r = await llm.json({ model: env.GATE_MODEL ?? 'claude-haiku-5-5', system: JOB_SYSTEM, user: jobUserText(j), schema: JobSchema, effort: 'low', maxTokens: 1500 });
+    const r = await llm.json({ model: GATE_MODEL, system: JOB_SYSTEM, user: jobUserText(j), schema: JobSchema, effort: 'low', maxTokens: 1500 });
     g = r.data;
     usd += r.usd;
   } catch (e: any) {
+    if (e instanceof AiUnavailableError) { aiDown ??= e; return; } // stays unjudged
     // The raw job stays, so --rejudge can try it again.
     state.jobs[id] = { id, verdict: 'unclassified', reason: String(e?.message ?? e).slice(0, 200), at: new Date().toISOString(), raw: j };
     return;
@@ -201,3 +223,14 @@ if (marks.length && sheet) {
 }
 await save();
 for (const k of keeps) console.log(`  + ${k.Country} | ${k['Company Type']} | ${k.Company} | ${k['Job Title']} | ${k.Engagement}`);
+// For the run report: no company or poster, only what kind of lead each one is.
+await addToReport('jobs', {
+  window: TPR, fetched: items.length, new: added, judged: now.length, markets,
+  verdicts: Object.fromEntries(counts), ai_usd: usd, apify_usd: markets.reduce((a, m) => a + m.usd, 0),
+  leads: keeps.map((k) => ({ country: k.Country ?? '', company_type: k['Company Type'] ?? '', engagement: k.Engagement ?? '', fit: k.Fit ?? '', remote: Boolean(k.Remote), email: Boolean(k['Email (in job post)']) })),
+  error: aiDown ? `${(aiDown as AiUnavailableError).message} (${Object.values(state.jobs).filter((x) => x.verdict === 'unjudged').length} jobs wait for the next run)` : undefined,
+});
+if (aiDown) {
+  console.error(`jobs: ${(aiDown as AiUnavailableError).message}. The jobs not judged are saved and judged by the next run.`);
+  process.exitCode = 1;
+}

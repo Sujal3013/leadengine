@@ -12,10 +12,11 @@ name: leads
 
 on:
   schedule:
-    # Cron is UTC: 04:00 / 16:00 UTC = 09:30 / 21:30 IST. GitHub often starts scheduled runs
-    # 5-30 min late and may drop one at busy hours; run.sh's catch-up searches the missed time on
-    # the next run (up to 48 h).
-    - cron: '0 4,16 * * *'
+    # Cron is UTC: 04:07 / 16:07 UTC = 09:37 / 21:37 IST. GitHub often starts scheduled runs
+    # 5-30 min late and drops some at busy times, worst at the top of the hour (its docs): the
+    # 09:30 IST run of 14 Dec 2026 (cron '0 4,16') never started. Minute 7 avoids that peak;
+    # run.sh's catch-up searches any missed time on the next run (up to 48 h).
+    - cron: '7 4,16 * * *'
   workflow_dispatch:   # Actions tab -> leads -> Run workflow (on main: the saved state lives there)
     inputs:
       window_hours:
@@ -45,7 +46,7 @@ jobs:
     env:
       TZ: Asia/Kolkata                      # log times and file names in the owner's time zone
       # Settings that differ from src/config.ts defaults (the Mac's .env, 13 Dec 2026). Others: README.
-      HIRING_LEADS: 'off'                   # buyers of outside help only, no in-house hiring
+      HIRING_LEADS: 'secondary'             # in-house hires: secondary leads, own tab (owner, 14 Dec 2026)
       ENRICH_PAID: 'off'                    # contacts from free sources only; paid lookups need the owner's yes
       DISCOVERY_GLOBAL_MAX_POSTS: '50'      # as measured on 12 Dec 2026 (the Mac's .env still says 20)
       APIFY_RUN_BUDGET_USD: '2'             # Apify money per run, retry included
@@ -137,10 +138,13 @@ jobs:
         if: always() && steps.unpack.outcome == 'success'
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
+        shell: bash
         run: |
-          files="$(ls -d output/logs output/*.xlsx 2>/dev/null || true)"
-          [ -n "$files" ] || exit 0
-          bash scripts/ops/gh-state.sh pack .state/run-output.enc $files
+          # An array, so each file is its own argument whatever the shell does with spaces.
+          files=()
+          for f in output/logs output/*.xlsx; do if [ -e "$f" ]; then files+=("$f"); fi; done
+          [ ${#files[@]} -gt 0 ] || exit 0
+          bash scripts/ops/gh-state.sh pack .state/run-output.enc "${files[@]}"
 
       - name: Upload log and workbooks
         if: always() && steps.unpack.outcome == 'success'

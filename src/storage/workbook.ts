@@ -18,6 +18,12 @@ export interface InputSpec {
   exclude_locations?: string[];
   /** Exact phrases to search, each quoted as one phrase. Replace the planner's queries; not part of the workbook's identity. */
   queries?: string[];
+  /**
+   * Fewer posts for chosen phrases: phrase (as in "queries") -> most posts it may bring, below the
+   * usual DISCOVERY_GLOBAL_MAX_POSTS. For broad openings that fill up with other trades. Not part
+   * of the workbook's identity.
+   */
+  query_max_posts?: Record<string, number>;
   leads?: NewLead[];
   /** LinkedIn Jobs search (src/jobs/run.ts). Not part of the workbook's identity. */
   jobs?: {
@@ -52,6 +58,9 @@ export function validateSpec(spec: InputSpec): void {
     throw new Error('input needs at least one of "service", "keywords" or "locations": they decide which Excel file the run goes to');
   }
   for (const l of spec.leads ?? []) if (!l?.linkedin_url) throw new Error(`every lead needs "linkedin_url": ${JSON.stringify(l).slice(0, 120)}`);
+  for (const [q, n] of Object.entries(spec.query_max_posts ?? {})) {
+    if (!Number.isInteger(n) || n < 1) throw new Error(`query_max_posts: "${q}" needs a whole number of posts (1 or more), got ${JSON.stringify(n)}`);
+  }
 }
 
 /** output/<keyword>_<location>_<sig>.xlsx — an existing file with the same signature wins. */

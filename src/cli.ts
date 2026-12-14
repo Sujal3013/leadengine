@@ -32,12 +32,16 @@ import { apifyFetcher, apifyLatestPosts, apifyProfiles, sandhiveFetcher } from '
 import { RunBudget } from './shared/budget.ts';
 import { discover } from './discovery/discover.ts';
 import { ClaudeLlm } from './discovery/llm.ts';
-import { addLead, nextDueAt, tick } from './enrichment/engine.ts';
+import { addLead, indexCandidates, nextDueAt, tick } from './enrichment/engine.ts';
 import { jobLeadRows, PgLeadsDb, postLeadRows, syncLeadsDb, type LeadRow } from './db/leads-db.ts';
 import { marksToSend, type JobsState } from './jobs/rules.ts';
 import { SHEET_COPY, SheetCopy } from './sheet/copy.ts';
-import { AGENCY_TAB, headersOf, JOB_BOARD_TAB, JOB_KEEP, JOB_KEY, JOBS_FILTERED_TAB, JOBS_TAB, jobRows, LEAD_HEADERS, LEAD_KEEP, POST_HEADERS, POST_KEEP, searchLabel, SENT_FILE, SentLog, stamp, syncJobs, syncWorkbook, workbookRows, type SheetConfig } from './sheet/gsheet.ts';
+import { AGENCY_TAB, type SyncResult, headersOf, HIRING_TAB, JOB_BOARD_TAB, JOB_KEEP, JOB_KEY, JOBS_FILTERED_TAB, JOBS_TAB, jobRows, LEAD_HEADERS, LEAD_KEEP, POST_HEADERS, POST_KEEP, searchLabel, SENT_FILE, SentLog, stamp, syncJobs, syncWorkbook, workbookRows, type SheetConfig } from './sheet/gsheet.ts';
 import { leadViews } from './enrichment/report.ts';
+import type { DiscoverReport } from './discovery/discover.ts';
+import { leadView } from './storage/layout.ts';
+import { addToReport, spendSince } from './shared/run-report.ts';
+import type { Tables } from './storage/store.ts';
 import { resolveWorkbook, validateSpec, type InputSpec } from './storage/workbook.ts';
 import { XlsxStore } from './storage/xlsx.ts';
 
@@ -103,21 +107,61 @@ const readJobs = (): Promise<JobsState> => readFile(JOBS_STATE, 'utf8').then(JSO
 const label = (store: XlsxStore, path: string) => searchLabel(store.savedInputs, path.split('/').pop()!.replace(/\.xlsx$/, ''));
 
 /** Push workbooks and job leads to the Google Sheet and say where the new rows are. Only new / changed rows go, unless `full`. */
-async function syncSheet(cfg: SheetConfig, paths: string[], full = false, jobs = true): Promise<void> {
+async function syncSheet(cfg: SheetConfig, paths: string[], full = false, jobs = true) {
   const sent = await SentLog.load(join(OUTPUT, SENT_FILE), full);
+  const out: { workbooks: (SyncResult & { search: string })[]; jobs: { keeps: number; filtered: number } | null } = { workbooks: [], jobs: null };
   for (const [i, path] of paths.entries()) {
     const store = new XlsxStore({ path });
     const t = await store.load();
     const search = label(store, path);
     const r = await syncWorkbook(cfg, t, search, { first: i === 0, sent });
-    console.log(`google sheet <- ${search}: Leads ${r.newLeads} new${r.leadRows ? ` (rows ${r.leadRows})` : ''}, ${r.updatedLeads} updated | Posts ${r.newPosts} new${r.postRows ? ` (rows ${r.postRows})` : ''}`);
+    out.workbooks.push({ search, ...r });
+    const tabs = Object.entries(r.tabs).map(([tab, x]) => ` | ${tab} ${x.added} new (rows ${x.rows})`).join('');
+    console.log(`google sheet <- ${search}: Leads ${r.newLeads} new${r.leadRows ? ` (rows ${r.leadRows})` : ''}, ${r.updatedLeads} updated${tabs} | Posts ${r.newPosts} new${r.postRows ? ` (rows ${r.postRows})` : ''}`);
   }
   // Job rows go here too (not only from the jobs step), so the ones a failed Sheet call left out arrive now.
   if (jobs) {
-    const j = await syncJobs(cfg, await readJobs(), sent);
-    console.log(`google sheet <- jobs: "${JOBS_TAB}" ${j.keeps} new, "${JOBS_FILTERED_TAB}" ${j.filtered} new`);
+    out.jobs = await syncJobs(cfg, await readJobs(), sent);
+    console.log(`google sheet <- jobs: "${JOBS_TAB}" ${out.jobs.keeps} new, "${JOBS_FILTERED_TAB}" ${out.jobs.filtered} new`);
   } else console.log('google sheet: job rows left out (--no-jobs)');
   console.log('google sheet: new rows are at the bottom of each tab, highlighted yellow; the "Sync Log" tab lists the row numbers of every sync');
+  return out;
+}
+
+/** An error for the public run report: no URLs (the Sheet's web app, the database host) and no email addresses. */
+const publicError = (e: any) => String(e?.message ?? e).replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '<url>').replace(/\S+@\S+/g, '<email>').slice(0, 300);
+
+/**
+ * The posts step for the run report: the funnel, each phrase's posts and leads, the new leads
+ * without who they are (kind, tier, country, age, whether a contact was found) and the money.
+ */
+function postsReport(t: Tables, started: Date, r: DiscoverReport | null, error: string, window: string) {
+  const since = started.toISOString();
+  const phrases = new Map<string, { posts: number; leads: number }>();
+  for (const p of t.posts) {
+    if (String(p.fetched_at) < since) continue;
+    const q = String(p.query ?? '').replace(/"/g, '');
+    const x = phrases.get(q) ?? { posts: 0, leads: 0 };
+    x.posts++;
+    if (p.lead_id) x.leads++;
+    phrases.set(q, x);
+  }
+  const idx = indexCandidates(t);
+  const leads = t.leads.filter((l) => String(l.created_at) >= since).map((l) => {
+    const v = leadView(l, t, idx, new Date());
+    return {
+      priority: v.priority ?? '', lead_type: v.lead_type ?? '', tier: v.tier ?? '', country: v.country ?? '',
+      looking_for: v.looking_for ?? '', intent: v.intent_points ?? null, age_days: v.age_days ?? null,
+      email: Boolean(v.emails), phone: Boolean(v.phones),
+    };
+  });
+  return {
+    window, error: error || undefined,
+    queries: r?.queries ?? 0, fetched: r?.fetched ?? 0, fresh: r?.fresh ?? 0, kept: r?.kept ?? 0, note: r?.note || undefined,
+    verdicts: r?.verdicts ?? {},
+    phrases: [...phrases].map(([q, x]) => ({ q, ...x })).sort((a, b) => b.leads - a.leads || b.posts - a.posts),
+    leads, spend: spendSince(t.spend, started),
+  };
 }
 
 const COPY_LOG = ['Synced At', 'New Leads', 'New Posts', 'New Job Leads', 'New Filtered Jobs', 'Updated Rows', 'Workbooks'];
@@ -126,7 +170,7 @@ const COPY_LOG = ['Synced At', 'New Leads', 'New Posts', 'New Job Leads', 'New F
  * Every row of every workbook and every job into output/google-sheet-copy.xlsx (src/sheet/copy.ts):
  * the same tabs as the Google Sheet, filled whatever happens to the Google call.
  */
-async function syncCopy(paths: string[]): Promise<void> {
+async function syncCopy(paths: string[]) {
   const now = new Date();
   const copy = await SheetCopy.open(join(OUTPUT, SHEET_COPY));
   const n = { leads: 0, posts: 0, jobs: 0, filtered: 0, updated: 0 };
@@ -141,6 +185,7 @@ async function syncCopy(paths: string[]): Promise<void> {
     n.leads += put('Leads', 'Lead Key', LEAD_HEADERS, w.leads, LEAD_KEEP);
     n.leads += put(AGENCY_TAB, 'Lead Key', LEAD_HEADERS, w.agency, LEAD_KEEP);
     n.leads += put(JOB_BOARD_TAB, 'Lead Key', LEAD_HEADERS, w.jobBoard, LEAD_KEEP);
+    n.leads += put(HIRING_TAB, 'Lead Key', LEAD_HEADERS, w.hiring, LEAD_KEEP);
     n.posts += put('Posts', 'Post URL', POST_HEADERS, w.posts, POST_KEEP);
   }
   const state = await readJobs();
@@ -153,10 +198,11 @@ async function syncCopy(paths: string[]): Promise<void> {
   copy.log(COPY_LOG, [stamp(now), n.leads, n.posts, n.jobs, n.filtered, n.updated, paths.length]);
   await copy.save();
   console.log(`sheet copy <- ${copy.path}: ${n.leads} new leads, ${n.posts} new posts, ${n.jobs} new job leads, ${n.filtered} new filtered jobs, ${n.updated} rows updated`);
+  return n;
 }
 
 /** Every lead of the given workbooks plus the LinkedIn job leads, into the database's leads table. */
-async function syncDb(url: string, paths: string[]): Promise<void> {
+async function syncDb(url: string, paths: string[]) {
   const rows: LeadRow[] = [];
   for (const path of paths) {
     const store = new XlsxStore({ path });
@@ -168,6 +214,7 @@ async function syncDb(url: string, paths: string[]): Promise<void> {
   try {
     const r = await syncLeadsDb(db, rows);
     console.log(`database <- leads: ${r.added} new, ${r.updated} updated, ${r.total} leads in this sync`);
+    return r;
   } finally {
     await db.close();
   }
@@ -182,24 +229,30 @@ async function syncDb(url: string, paths: string[]): Promise<void> {
  * silently stale while every run showed green.
  */
 async function publish(paths: string[], opts: { db?: boolean; sheet?: boolean; full?: boolean; jobs?: boolean } = {}): Promise<void> {
-  try { await syncCopy(paths); } catch (err: any) {
+  // What each target received, for the run report ("off" = not set up, error = failed).
+  const rep: Record<string, unknown> = { copy: 'off', database: 'off', sheet: 'off' };
+  try { rep.copy = await syncCopy(paths); } catch (err: any) {
     console.error(`sheet copy failed: ${err?.message ?? err}`);
+    rep.copy = { error: publicError(err) };
     process.exitCode = 1;
   }
   const url = process.env.DATABASE_URL;
   if (opts.db !== false && url) {
-    try { await syncDb(url, paths); } catch (err: any) {
+    try { rep.database = await syncDb(url, paths); } catch (err: any) {
       console.error(`database sync failed: ${err?.message ?? err}. The Excel files are saved; run "node src/cli.ts sync" to retry.`);
+      rep.database = { error: publicError(err) };
       process.exitCode = 1;
     }
   }
   const sheet = sheetConfig();
   if (opts.sheet !== false && sheet) {
-    try { await syncSheet(sheet, paths, opts.full, opts.jobs !== false); } catch (err: any) {
+    try { rep.sheet = await syncSheet(sheet, paths, opts.full, opts.jobs !== false); } catch (err: any) {
       console.error(`${err?.message ?? err}. Every row is in ${join(OUTPUT, SHEET_COPY)}; the next "node src/cli.ts sync" sends what the Sheet is missing.`);
+      rep.sheet = { error: publicError(err) };
       process.exitCode = 1;
     }
   }
+  await addToReport('sync', rep);
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -222,6 +275,9 @@ async function main(): Promise<void> {
         const before = t.leads.length;
         for (const l of spec.leads ?? []) addLead(t, l, started);
         let added = t.leads.length - before;
+        // For the run report (scripts/ops/run-summary.ts): what the search did, or why it did not.
+        let found: DiscoverReport | null = null;
+        let searchError = '';
         await store.save(t);
         console.log(`leads: ${added} new, ${before} already in the workbook${(spec.leads?.length ?? 0) - added > 0 ? `, ${(spec.leads?.length ?? 0) - added} skipped as duplicates` : ''}`);
 
@@ -247,6 +303,7 @@ async function main(): Promise<void> {
               log: (m) => console.log(`  ${m}`),
             });
             added += r.kept;
+            found = r;
             const v = Object.entries(r.verdicts).map(([k, n]) => `${k} ${n}`).join(', ');
             console.log(`discovery: ${r.queries} queries, ${r.fetched} posts (${r.fresh} new), ${r.kept} new leads, $${r.usd.toFixed(3)}${v ? ` | ${v}` : ''}`);
           } catch (err: any) {
@@ -254,6 +311,7 @@ async function main(): Promise<void> {
             // in the workbook still get enriched. The run still ends with exit 3, so the server's
             // run.sh reports the run as failed (its 12 hours may need a catch-up run).
             console.error(`discovery failed: ${err?.message ?? err}. Continuing with enrichment.`);
+            searchError = publicError(err);
             process.exitCode = 3;
           }
         }
@@ -290,6 +348,7 @@ async function main(): Promise<void> {
         });
         await store.save(end);
         console.log(`done: ${path}  (spend this run $${spend.toFixed(3)}${open ? `, ${open} fields still open` : ''})`);
+        if (found || searchError) await addToReport('posts', postsReport(end, started, found, searchError, loadConfig().discovery.postedLimit));
         if (!flags.has('--no-sync')) await publish([path]);
       } finally {
         await release();

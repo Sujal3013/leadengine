@@ -40,6 +40,19 @@ export const LEADS_VIEW: Col[] = [
   c('Post Age (days)', 'age_days', 'n', 9),
 ];
 
+export const HIRING_PRIORITY = '3 - Hiring';
+
+/** A lead found only through in-house hiring posts, never through a buyer's ask or a job board post. */
+function hiringOnly(t: Tables, leadId: number): boolean {
+  let hiring = false;
+  for (const x of t.posts) {
+    if (x.lead_id !== leadId) continue;
+    if (x.verdict === 'keep' || x.verdict === 'job_board') return false;
+    if (x.verdict === 'hiring_lead') hiring = true;
+  }
+  return hiring;
+}
+
 /** "1 - Buyer" or "2 - Job board", from who wrote the lead's post. Empty for a lead pasted by hand. */
 export const priorityOf = (authorRole: string | null | undefined): string =>
   authorRole === 'job_board_or_recruiter' ? '2 - Job board' : authorRole ? '1 - Buyer' : '';
@@ -116,7 +129,7 @@ export function parse(v: unknown, t: Kind): unknown {
 
 /** The business row for one lead. */
 export function leadView(l: LeadRec, t: Tables, idx: CandidateIndex, now = new Date()): Record<string, unknown> {
-  const p = t.posts.find((x) => x.lead_id === l.id && x.post_url === l.post_url) ?? t.posts.find((x) => x.lead_id === l.id && x.verdict === 'keep');
+  const p = t.posts.find((x) => x.lead_id === l.id && x.post_url === l.post_url) ?? t.posts.find((x) => x.lead_id === l.id && ['keep', 'job_board', 'hiring_lead'].includes(x.verdict));
   return {
     post_url: l.post_url,
     content: l.post_text,
@@ -133,7 +146,9 @@ export function leadView(l: LeadRec, t: Tables, idx: CandidateIndex, now = new D
     intent_points: p?.intent_points || null,
     why: [p?.signals, p?.evidence].filter(Boolean).join(' — ') || null,
     first_dm: p?.first_dm ?? null,
-    priority: priorityOf(p?.author_role) || null,
+    // An in-house hire (HIRING_LEADS=secondary) comes after buyers and job boards. Read from all
+    // the lead's posts: a newer post that took over the lead is stored as repeat_author.
+    priority: (hiringOnly(t, l.id) ? HIRING_PRIORITY : priorityOf(p?.author_role)) || null,
     age_days: ageDays(l.posted_at, now),
   };
 }
