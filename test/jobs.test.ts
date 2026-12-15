@@ -93,3 +93,12 @@ test('re-check marks: weak rows and never-rechecked rows are marked once, then n
   jobs.b.verdict = 'fulltime'; // a later re-judge with a different reason is sent again
   assert.deepEqual(marksToSend(['b'], jobs, sent), [{ id: 'b', fit: 'Weak - skip (fulltime)' }]);
 });
+
+test('NO_JOBS_FROM=IN: an Indian job counts only when it is freelance or for an agency', () => {
+  const v = (over: Partial<JobRead>) => jobVerdict(read(over), [], ['en', 'hi'], false, false, 'IN', ['IN']);
+  assert.equal(v({ company_country: 'IN', engagement: 'contract', hire_type: 'freelance_or_project' }), 'no_jobs_country');
+  assert.equal(v({ company_country: 'US', required_country: 'IN', engagement: 'part_time', hire_type: 'freelance_or_project' }), 'no_jobs_country', 'a US company, the job is in India');
+  assert.equal(v({ company_country: 'IN', engagement: 'freelance', hire_type: 'freelance_or_project' }), 'keep');
+  assert.equal(v({ company_country: 'IN', engagement: 'contract', hire_type: 'agency_or_partner' }), 'keep');
+  assert.equal(v({ company_country: 'GB', engagement: 'contract', hire_type: 'freelance_or_project' }), 'keep', 'other countries as before');
+});

@@ -556,6 +556,7 @@ The **Location Evidence** column shows every vote, plus `post:AE` when the work'
 | `off_topic` | the whole post is about something else (relevance below `MIN_RELEVANCE`) |
 | `hiring_off` · `pain_off` | a hiring or pain signal while `HIRING_LEADS` / `PAIN_LEADS` is `off` |
 | `hiring_lead` | `HIRING_LEADS=secondary`: the author's own company hires an employee for the work. A secondary lead (Priority `3 - Hiring`, Sheet tab "Hiring Leads (in-house)", database category `hiring`), to be pitched a freelancer or agency instead of a hire. Recruiters' and jobs pages' roles stay `permanent_job`; on-site elsewhere, another language or another ad platform are dropped as for buyers; big companies' salaried hires stay `mnc_salaried` |
+| `no_jobs_country` | a job posting (someone would join as an employee) from a `NO_JOBS_FROM` country; freelance and agency asks from there stay leads |
 | `job_board` | a jobs page or recruiter posting another company's role |
 | `not_buyer` · `self_promo` | not someone who will buy the service (job seekers, sellers) |
 | `low_score` | a buyer, but under `MIN_INTENT_POINTS` |
@@ -604,6 +605,7 @@ page, or if the lookup fails, the qualifying post is used. `LAST_POST_LOOKUP=off
 | `QUERY_YIELD`, `QUERY_YIELD_MIN_POSTS` | on, 10 | `on` (since 15 Dec 2026): a phrase searched on 2+ days with 40+ posts and no lead gets only this many posts per run. It is never removed |
 | `LEARN`, `LEARN_TRIAL_POSTS`, `LEARN_MAX_TRIALS`, `LEARN_PER_DAY` | on, 10, 8, 3 | the search learns from its runs, see below |
 | `LEAD_MAX_AGE_DAYS` | 1 | a post older than this (plus 6 hours of grace) is `too_old` (no AI call); a lead older than this leaves the Leads tab for "Older Leads" (nothing is deleted). 0 = no limit |
+| `NO_JOBS_FROM` | `IN` | countries whose job postings are never leads, in posts and in LinkedIn Jobs (owner, 15 Dec 2026). `none` switches it off |
 | `OK_LANGUAGES` | `en,hi` | languages a post or job may require; another required language is `language_required`. A post that needs the provider in a given place is `local_only` |
 | `GAMBLING_MIXED` | drop | gambling or illegal work is always `restricted_business`; `keep` lets through agencies that only list gambling among many client sectors |
 | `JOB_BOARD_LEADS` | on | a recruiter's or jobs page's post that passes the checks (not from an excluded country, not a big company's salaried hire) is a secondary lead: verdict `job_board`, Priority "2 - Job board", own sheet tab "Job Board Leads" |

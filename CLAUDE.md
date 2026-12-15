@@ -77,7 +77,8 @@ monthly cap was exceeded on 3 Nov 2026 ($20.28 of $19) and runs fail until it is
 - **Background jobs / launchd:** installing persistence is blocked for Claude. Write the
   files; give Harish the one command to run.
 - Target market: **anywhere except Pakistan, Bangladesh, Sri Lanka** (India was added on
-  12 Dec 2026; the team works from India, so "provider must be in India" is fine). Only buyers
+  12 Dec 2026; the team works from India, so "provider must be in India" is fine). From India only
+  freelance, project or agency work, never a job posting (`NO_JOBS_FROM`, 15 Dec 2026). Only buyers
   of outside help: freelance, project or agency work. No sellers, recruiters' employee jobs,
   in-house hiring (`HIRING_LEADS=off`), gambling or illegal businesses, posts that need a provider
   elsewhere in person or another language than English/Hindi. Posts at most 48 hours old; the server

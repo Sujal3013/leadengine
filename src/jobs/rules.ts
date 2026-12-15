@@ -65,6 +65,7 @@ export const JOB_WHY: Record<string, string> = {
   permanent_job: 'A job (employee, salaried), not freelance / project work',
   restricted_business: 'Gambling or illegal business (never taken)', pre_restricted: 'Gambling business (title or company name)',
   local_only: 'On-site / hybrid / must live in a place', language_required: 'Needs a language other than English or Hindi',
+  no_jobs_country: 'Job in India: only freelance / agency work is taken from there',
   pre_fulltime: 'Full-time job (LinkedIn label, no freelance or part-time words)',
   pre_internship: 'Internship / volunteer / trainee',
 };
@@ -83,7 +84,7 @@ export function jobUserText(j: any): string {
   return `Title: ${j.title}\nCompany: ${j.companyName}\nLocation: ${j.location}\nType label: ${j.employmentType}\n\n${String(j.descriptionText ?? '').slice(0, 5000)}`;
 }
 
-export function jobVerdict(g: JobRead, excluded: string[], okLanguages: string[] = ['en', 'hi'], allowMixedGambling = false, dropHighRisk = false, homeCountry = 'IN'): string {
+export function jobVerdict(g: JobRead, excluded: string[], okLanguages: string[] = ['en', 'hi'], allowMixedGambling = false, dropHighRisk = false, homeCountry = 'IN', noJobsFrom: string[] = []): string {
   const cc = g.company_country?.trim().toUpperCase() ?? null;
   const lang = [...(g.languages_required ?? []), g.language].map((l) => String(l ?? '').trim().toLowerCase().slice(0, 2)).filter(Boolean);
   const r = g.restricted_business;
@@ -96,6 +97,9 @@ export function jobVerdict(g: JobRead, excluded: string[], okLanguages: string[]
     // only when it says freelance, independent contractor, consultant or agency. Of 38 kept on
     // 3 Dec, 6 were freelance; 27 were "contract", mostly salaried.
     : g.hire_type !== 'freelance_or_project' && g.hire_type !== 'agency_or_partner' ? 'permanent_job'
+    // NO_JOBS_FROM (owner, 15 Dec 2026: no job postings from India): there only a job that is plainly
+    // freelance or for an agency counts; "contract" and part-time roles are jobs.
+    : g.engagement !== 'freelance' && g.hire_type !== 'agency_or_partner' && [cc, g.required_country?.trim().toUpperCase()].some((c) => c && noJobsFrom.includes(c)) ? 'no_jobs_country'
     // The team works remotely from India in English and Hindi (owner, 3 Dec 2026): on-site,
     // hybrid and "based in X" jobs, and jobs in or requiring another language, are not leads.
     // 27 Nov–3 Dec: 12 of 38 kept jobs were not remote, 11 were in Portuguese or Spanish.

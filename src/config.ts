@@ -125,6 +125,9 @@ export function loadConfig() {
       // Where the team is: a post that wants its provider in this country can be served
       // (India became a target market on 12 Dec 2026, and the team works from India).
       homeCountry: (process.env.HOME_COUNTRY ?? 'IN').trim().toUpperCase(),
+      // No job postings from these countries, only freelance, project and agency work (owner, 15 Dec
+      // 2026, about India: 15 of the 16 in-house hiring leads of that day's run were Indian jobs).
+      noJobsFrom: (process.env.NO_JOBS_FROM ?? 'IN').split(',').map((s) => s.trim().toUpperCase()).filter((s) => s && s !== 'NONE'),
       okLanguages: (process.env.OK_LANGUAGES ?? 'en,hi').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
       jobBoardLeads: (process.env.JOB_BOARD_LEADS ?? 'on') !== 'off',
       // Buyer-intent points (discovery/intent.ts, 0-19): 12+ hot, 8-11 strong, 5-7 review.

@@ -157,8 +157,10 @@ async function judge(j: any): Promise<void> {
     state.jobs[id] = { id, verdict: 'unclassified', reason: String(e?.message ?? e).slice(0, 200), at: new Date().toISOString(), raw: j };
     return;
   }
+  // LinkedIn states the job's place even when the text does not.
+  if (/\bindia\b/i.test(String(j.location ?? ''))) g.required_country ??= 'IN';
   const cc = g.company_country?.trim().toUpperCase() ?? null;
-  let verdict = jobVerdict(g, EXCLUDED, OK_LANGUAGES, ALLOW_MIXED_GAMBLING, DROP_HIGH_RISK, loadConfig().discovery.homeCountry);
+  let verdict = jobVerdict(g, EXCLUDED, OK_LANGUAGES, ALLOW_MIXED_GAMBLING, DROP_HIGH_RISK, loadConfig().discovery.homeCountry, loadConfig().discovery.noJobsFrom);
   // Checked and claimed with no await in between, so two parallel judges cannot both keep one company.
   const keys = companyKeys(j);
   const sameAs = verdict === 'keep' ? keys.map((k) => keptBy.get(k)).find((x) => x && x !== id) : undefined;

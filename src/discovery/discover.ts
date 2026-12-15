@@ -110,7 +110,7 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
   const dayStart = new Date(d.now());
   dayStart.setUTCHours(0, 0, 0, 0);
   const dayLeft = d.cfg.dailySpendCapUsd - t.spend.filter((s) => Date.parse(s.at) >= dayStart.getTime()).reduce((a, s) => a + s.usd, 0);
-  const history = queryHistory(t.posts);
+  const history = queryHistory(t.posts, dc.noJobsFrom);
   // The input's own cap for a phrase (query_max_posts) wins when lower. Owner's option C, 14 Dec
   // 2026: "looking for a freelance" and "hiring a freelance" filled their 50 posts with developers
   // and designers (81 of 95 off topic, 2 leads, on 13 Dec). Since 15 Dec they
@@ -328,7 +328,7 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
         rec.headline ??= post.author.headline;
         rec.company ??= post.author.companyName;
         post.author.profiled = true;
-        rec.verdict = located(kind, place(d, plan, places, post, rec, g));
+        rec.verdict = located(dc, kind, place(d, plan, places, post, rec, g), post, rec, g);
       }
       log(`profiles: ${got.size} of ${byUrl.size} authors looked up after the AI`);
     } catch (e: any) {
@@ -414,7 +414,7 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
       const due = !mem.suggested_at || d.now().getTime() - Date.parse(mem.suggested_at) >= 20 * 3_600_000;
       if (room > 0 && due) {
         const s = await suggestPhrases(d.llm, dc.plannerModel, mem, {
-          service: d.spec.service ?? phrases.join(', '), phrases: wantedQueries.map(phraseKey), posts: t.posts, history: queryHistory(t.posts), max: room,
+          service: d.spec.service ?? phrases.join(', '), phrases: wantedQueries.map(phraseKey), posts: t.posts, history: queryHistory(t.posts, dc.noJobsFrom), max: room,
         }, d.now());
         spend('claude-learn', s.usd);
         report.learned.push(...s.news);
@@ -517,6 +517,12 @@ async function judge(d: DiscoverDeps, plan: Plan, phrases: string[], places: Pla
   const kind: LeadKind | null = content === null ? 'keep' : content === 'job_board' && dc.jobBoardLeads ? 'job_board' : content === 'hiring_lead' ? 'hiring_lead' : null;
   // PROFILE_FETCH=after_gate: the post came without its author's profile. A post that passed
   // every content check needs it to decide the location; it waits for the batch lookup.
+  // Already known to be a job in India: dropped before its author's profile is paid for.
+  if (kind && isJobFrom(dc.noJobsFrom, kind, g, post.text, null)) {
+    place(d, plan, places, post, rec, g);
+    rec.verdict = 'no_jobs_country';
+    return;
+  }
   if (kind && waiting && dc.profileFetch === 'after_gate' && !post.author.profiled) {
     place(d, plan, places, post, rec, g);
     rec.verdict = 'needs_profile';
@@ -524,23 +530,39 @@ async function judge(d: DiscoverDeps, plan: Plan, phrases: string[], places: Pla
     return;
   }
   const where = place(d, plan, places, post, rec, g);
-  rec.verdict = kind ? located(kind, where) : content!;
+  rec.verdict = kind ? located(dc, kind, where, post, rec, g) : content!;
 }
 
 /** The final verdict of a post that passed the content checks, once its location is known. */
-const located = (kind: LeadKind, where: string) => (where === 'keep' ? kind : where);
+const located = (dc: Config['discovery'], kind: LeadKind, where: string, post: Post, rec: PostRec, g: GateResult) =>
+  (where !== 'keep' ? where : isJobFrom(dc.noJobsFrom, kind, g, post.text, rec.country) ? 'no_jobs_country' : kind);
+
+/** Words only a post about India carries: for a job whose country nobody stated. */
+const INDIA_WORDS = /\bLPA\b|₹|\bINR\b|\blakhs?\b|\bindia\b/i;
+
+/**
+ * NO_JOBS_FROM: a job (someone would join as an employee) whose author or work is in one of these
+ * countries. Freelance, project and agency asks from there stay leads, also from recruiters.
+ */
+export function isJobFrom(countries: string[], kind: string, g: Pick<GateResult, 'hire_type' | 'provider_sought' | 'fulltime_job' | 'author_country' | 'post_country' | 'required_country'>, text: string, located: string | null): boolean {
+  const job = kind === 'hiring_lead' || employeeHire(g) || (kind === 'job_board' && !FREELANCE.has(g.hire_type));
+  if (!job || !countries.length) return false;
+  const where = [located, g.author_country, g.post_country, g.required_country].map((c) => c?.trim().toUpperCase()).filter(Boolean);
+  return where.some((c) => countries.includes(c!)) || (!where.length && countries.includes('IN') && INDIA_WORDS.test(text));
+}
 
 export interface QueryHistory { posts: number; leads: number; days: number; value: number }
 
 /** Per search phrase: posts bought, leads made, and on how many different days it was searched. */
-export function queryHistory(posts: PostRec[]): Map<string, QueryHistory> {
+export function queryHistory(posts: PostRec[], noJobsFrom: string[] = []): Map<string, QueryHistory> {
   const out = new Map<string, QueryHistory & { dayset: Set<string> }>();
   for (const p of posts) {
     // A post nobody read says nothing about its phrase (119 of them on 14 Dec 2026).
     if (UNREAD.has(p.verdict)) continue;
     const h = out.get(p.query) ?? { posts: 0, leads: 0, days: 0, value: 0, dayset: new Set<string>() };
     h.posts++;
-    if (p.lead_id) { h.leads++; h.value += valueOf(p.verdict); }
+    // An in-house hire from a country whose jobs are no longer taken is no credit to its phrase.
+    if (p.lead_id && !(p.verdict === 'hiring_lead' && noJobsFrom.includes(p.country ?? ''))) { h.leads++; h.value += valueOf(p.verdict); }
     h.dayset.add(String(p.fetched_at).slice(0, 10));
     h.days = h.dayset.size;
     out.set(p.query, h);

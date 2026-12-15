@@ -507,3 +507,40 @@ test('Claude unavailable mid-run: bought posts wait as needs_ai, the run fails, 
   assert.deepEqual(t.posts.map((p) => p.verdict).sort(), ['keep', 'keep']);
   assert.equal(t.leads.length, 2);
 });
+
+test('NO_JOBS_FROM=IN: from India only freelance and agency asks are leads; in-house hires elsewhere stay secondary leads', async () => {
+  const at = '2026-12-15T10:00:00.000Z';
+  const hire = 'We are hiring a full-time paid media specialist to run our Meta ads';
+  const posts = [
+    rawPost('70', { name: 'Delhi Brand', country: 'IN', text: hire, at }),
+    rawPost('71', { name: 'Dubai Brand', country: 'AE', text: hire, at }),
+    rawPost('72', { name: 'Pune Owner', country: 'IN', text: 'Need a meta ads agency for our store', at }),
+  ];
+  for (const [noJobsFrom, india, leads] of [[['IN'], 'no_jobs_country', 2], [[], 'hiring_lead', 3]] as const) {
+    const store = new PlanStore();
+    store.plan = { queries: ['need a media buyer'], terms: [], negatives: [], roles: [], pains: [], targets: [], made_at: at } as any; // anywhere
+    await discover({ store, spec: { ...spec, locations: [] }, cfg: cfg({ hiringLeads: false, hiringSecondary: true, noJobsFrom: [...noJobsFrom] }), llm: new FakeLlm(), fetchPosts: fetcher(posts), now: () => new Date(at) });
+    const t = await store.load();
+    const v = (id: string) => t.posts.find((p) => p.post_id === id)!.verdict;
+    assert.equal(v('70'), india);
+    assert.equal(v('72'), 'keep', 'an Indian buyer stays a lead');
+    assert.equal(v('71'), 'hiring_lead', 'other countries as before');
+    assert.equal(t.leads.length, leads);
+  }
+});
+
+test('NO_JOBS_FROM: who counts as a job, and where it is', async () => {
+  const { isJobFrom, queryHistory } = await import('../src/discovery/discover.ts');
+  const g = (over = {}) => ({ hire_type: 'employee_permanent', provider_sought: 'employee', fulltime_job: true, author_country: null, post_country: null, required_country: null, ...over }) as any;
+  const free = { hire_type: 'freelance_or_project', provider_sought: 'freelancer', fulltime_job: false };
+  const is = (kind: string, over: object, text = '', located: string | null = null) => isJobFrom(['IN'], kind, g(over), text, located);
+  assert.equal(is('hiring_lead', {}, '', 'IN'), true, 'the author is in India');
+  assert.equal(is('hiring_lead', { post_country: 'IN' }, '', 'US'), true, 'a US company, the job is in India');
+  assert.equal(is('hiring_lead', {}, 'Salary 4-6 LPA'), true, 'no country stated, Indian pay');
+  assert.equal(is('hiring_lead', { post_country: 'GB' }, 'our India office'), false, 'a stated country decides');
+  assert.equal(is('hiring_lead', {}, 'Salary 40k USD'), false);
+  assert.equal(is('job_board', free, '', 'IN'), false, 'freelance work from a recruiter stays');
+  assert.equal(is('keep', free, '₹30,000 a month', 'IN'), false);
+  const rec = (verdict: string, country: string) => ({ query: 'q', verdict, country, lead_id: 1, fetched_at: '2026-12-15' }) as any;
+  assert.equal(queryHistory([rec('hiring_lead', 'IN'), rec('keep', 'IN'), rec('hiring_lead', 'AE')], ['IN']).get('q')!.leads, 2, 'an Indian job is no credit to its phrase');
+});
