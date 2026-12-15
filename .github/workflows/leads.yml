@@ -28,6 +28,11 @@ on:
         type: choice
         options: ['on', 'off']
         default: 'on'
+      learn:
+        description: 'Learn from earlier runs (off = search every phrase alike, no new phrases)'
+        type: choice
+        options: ['on', 'off']
+        default: 'on'
 
 permissions:
   contents: read
@@ -52,6 +57,7 @@ jobs:
       APIFY_RUN_BUDGET_USD: '2'             # Apify money per run, retry included
       RUN_WINDOW_HOURS: ${{ inputs.window_hours || '12' }}
       RUN_JOBS: ${{ inputs.jobs || 'on' }}
+      LEARN: ${{ inputs.learn || 'on' }}              # the search memory (src/discovery/memory.ts); scheduled runs: on
       RUN_CONSOLE: ${{ vars.RUN_CONSOLE || 'steps' }}   # repo variable RUN_CONSOLE=full once the repo is private
     steps:
       - uses: actions/checkout@v4
