@@ -32,6 +32,7 @@ import { apifyFetcher, apifyLatestPosts, apifyProfiles, sandhiveFetcher } from '
 import { RunBudget } from './shared/budget.ts';
 import { discover } from './discovery/discover.ts';
 import { ClaudeLlm } from './discovery/llm.ts';
+import { openMemory } from './discovery/memory.ts';
 import { addLead, indexCandidates, nextDueAt, tick } from './enrichment/engine.ts';
 import { jobLeadRows, PgLeadsDb, postLeadRows, syncLeadsDb, type LeadRow } from './db/leads-db.ts';
 import { marksToSend, type JobsState } from './jobs/rules.ts';
@@ -158,7 +159,7 @@ function postsReport(t: Tables, started: Date, r: DiscoverReport | null, error: 
   return {
     window, error: error || undefined,
     queries: r?.queries ?? 0, fetched: r?.fetched ?? 0, fresh: r?.fresh ?? 0, kept: r?.kept ?? 0, note: r?.note || undefined,
-    verdicts: r?.verdicts ?? {},
+    verdicts: r?.verdicts ?? {}, learned: r?.learned ?? [],
     phrases: [...phrases].map(([q, x]) => ({ q, ...x })).sort((a, b) => b.leads - a.leads || b.posts - a.posts),
     leads, spend: spendSince(t.spend, started),
   };
@@ -299,6 +300,7 @@ async function main(): Promise<void> {
               fetchLatestPosts: apifyLatestPosts({ token: env.APIFY_TOKEN }),
               fetchProfiles: apifyProfiles({ token: env.APIFY_TOKEN }),
               budget: RunBudget.fromEnv(),
+              memory: await openMemory(path.replace(/\.xlsx$/, '.memory.json')),
               fetchIndexPosts: sandhiveFetcher({ token: env.APIFY_TOKEN, postedLimit: cfg.discovery.postedLimit, maxPosts: cfg.discovery.indexMaxPosts }),
               log: (m) => console.log(`  ${m}`),
             });

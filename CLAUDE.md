@@ -21,7 +21,7 @@ every run since 2 Nov 2026.
 
 | Folder | What |
 |---|---|
-| `src/discovery/` | LinkedIn posts → buyers (planner, Apify, prefilter, AI gate, location, scoring) |
+| `src/discovery/` | LinkedIn posts → buyers (planner, Apify, prefilter, AI gate, location, scoring; `memory.ts`: the search learns from its runs) |
 | `src/jobs/` | LinkedIn jobs → buyers (`run.ts` entry point, `rules.ts` verdicts) |
 | `src/storage/` | Excel workbook (store, xlsx, layout, workbook) |
 | `src/sheet/` | Google Sheet mirror (`gsheet.ts`, Apps Script `sheet-webapp.gs`) + its local copy `output/google-sheet-copy.xlsx` (`copy.ts`, 13 Dec) |

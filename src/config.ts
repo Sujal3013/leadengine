@@ -97,9 +97,17 @@ export function loadConfig() {
       secondOpinion: (process.env.GATE_SECOND_OPINION ?? 'on') !== 'off',
       // Posts per phrase follow results: a phrase searched on 2+ days with 40+ posts and no lead
       // gets QUERY_YIELD_MIN_POSTS. It is never removed, so it can still prove itself.
-      // Off until the product owner agrees (60% of month posts came from such phrases).
-      queryYield: (process.env.QUERY_YIELD ?? 'off') === 'on',
+      // On since 15 Dec 2026: the owner asked that the money follow the phrases that bring leads
+      // (60% of the posts of a month came from phrases that never made one).
+      queryYield: (process.env.QUERY_YIELD ?? 'on') !== 'off',
       queryYieldMinPosts: num('QUERY_YIELD_MIN_POSTS', 10),
+      // The search learns from its runs (memory.ts; owner, 15 Dec 2026). New phrases come at most
+      // LEARN_PER_DAY a day and are searched for LEARN_TRIAL_POSTS posts until they make a lead or
+      // are dropped: at most 8 x 10 posts = $0.16 a run, plus one Claude Sonnet call a day.
+      learn: (process.env.LEARN ?? 'on') !== 'off',
+      learnTrialPosts: num('LEARN_TRIAL_POSTS', 10),
+      learnMaxTrials: num('LEARN_MAX_TRIALS', 8),
+      learnPerDay: num('LEARN_PER_DAY', 3),
       // The owner's rules (3 Dec 2026): a lead is a post at most this many days old (older posts
       // are recorded as too_old, without an AI call, and older leads leave the Leads tab), and
       // recruiters' / job pages' posts are secondary leads after the buyers' own asks.

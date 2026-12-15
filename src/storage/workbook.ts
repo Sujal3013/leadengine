@@ -24,6 +24,12 @@ export interface InputSpec {
    * of the workbook's identity.
    */
   query_max_posts?: Record<string, number>;
+  /**
+   * Words of which a post must carry at least one, for chosen broad phrases: phrase (as in
+   * "queries") -> e.g. ["ads", "marketing"]. Searched as "phrase" AND ("ads" OR "marketing"), so
+   * posts about other trades are never bought. Not part of the workbook's identity.
+   */
+  query_with_any?: Record<string, string[]>;
   leads?: NewLead[];
   /** LinkedIn Jobs search (src/jobs/run.ts). Not part of the workbook's identity. */
   jobs?: {
@@ -60,6 +66,11 @@ export function validateSpec(spec: InputSpec): void {
   for (const l of spec.leads ?? []) if (!l?.linkedin_url) throw new Error(`every lead needs "linkedin_url": ${JSON.stringify(l).slice(0, 120)}`);
   for (const [q, n] of Object.entries(spec.query_max_posts ?? {})) {
     if (!Number.isInteger(n) || n < 1) throw new Error(`query_max_posts: "${q}" needs a whole number of posts (1 or more), got ${JSON.stringify(n)}`);
+  }
+  for (const [q, words] of Object.entries(spec.query_with_any ?? {})) {
+    if (!Array.isArray(words) || !words.length || words.some((w) => typeof w !== 'string' || !/[a-z0-9]/i.test(w))) {
+      throw new Error(`query_with_any: "${q}" needs a list of words, e.g. ["ads", "marketing"], got ${JSON.stringify(words)}`);
+    }
   }
 }
 

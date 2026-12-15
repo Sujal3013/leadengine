@@ -26,6 +26,7 @@ import { activityId, authorPage, dedupeKey, normUrl, type FetchIndexPosts, type 
 import { classify, type GateResult } from './gate.ts';
 import { prefilter, score } from './intent.ts';
 import { AiUnavailableError, type Llm } from './llm.ts';
+import { activeLearned, deeper, learnNarrowing, promise, recordOf, rememberRun, suggestPhrases, UNREAD, valueOf, type MemoryFile } from './memory.ts';
 import { countryCodes, mentionedTarget, resolve, structuredSignals, targetPlaces, type Place } from './location.ts';
 import { isPlaceBound, keywordSetsOf, makePlan, type Plan } from './planner.ts';
 
@@ -43,6 +44,8 @@ export interface DiscoverDeps {
   fetchProfiles?: FetchProfiles;
   /** The Apify money this run may spend (APIFY_RUN_BUDGET_USD); none = no limit. */
   budget?: RunBudget;
+  /** What earlier searches brought (memory.ts): steers this run and learns from it. None = every phrase alike. */
+  memory?: MemoryFile;
   now: () => Date;
   log?: (msg: string) => void;
   replan?: boolean;
@@ -60,13 +63,15 @@ export interface DiscoverReport {
   verdicts: Record<string, number>;
   usd: number;
   note: string;
+  /** What the search learned from this run, in plain words (no names). */
+  learned: string[];
 }
 
 export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
   const dc = d.cfg.discovery;
   const log = d.log ?? (() => {});
   const t = await d.store.load();
-  const report: DiscoverReport = { queries: 0, fetched: 0, fresh: 0, kept: 0, verdicts: {}, usd: 0, note: '' };
+  const report: DiscoverReport = { queries: 0, fetched: 0, fresh: 0, kept: 0, verdicts: {}, usd: 0, note: '', learned: [] };
   const spend = (source: string, usd: number) => {
     if (usd <= 0) return;
     t.spend.push({ at: d.now().toISOString(), lead_id: 0, source, usd });
@@ -108,21 +113,49 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
   const history = queryHistory(t.posts);
   // The input's own cap for a phrase (query_max_posts) wins when lower. Owner's option C, 14 Dec
   // 2026: "looking for a freelance" and "hiring a freelance" filled their 50 posts with developers
-  // and designers (81 of 95 off topic, 2 leads, on 13 Dec); 20 keeps their few leads for less.
+  // and designers (81 of 95 off topic, 2 leads, on 13 Dec). Since 15 Dec they
+  // are narrowed instead (query_with_any, below), and the cap (25) only limits a search gone wrong.
   const capOf = new Map(Object.entries(d.spec.query_max_posts ?? {}).map(([q, n]) => [phraseKey(q), n]));
+  // query_with_any (owner, 15 Dec 2026): LinkedIn reads "marketer", "marketing" and "market" as one
+  // word and drops the "a", so broad phrases bring every trade. On 15 Dec five of them took 165 of
+  // the 312 posts bought and made no buyer. With a topic word required, only posts about ads are
+  // bought: on the posts of 3-15 Dec the seven narrowed phrases would have bought 100 of 451 and
+  // kept 11 of their 12 leads.
+  const mem = dc.learn ? d.memory?.data : undefined;
+  const ownWords = Object.entries(d.spec.query_with_any ?? {}).map(([q, w]): [string, string[]] => [phraseKey(q), w]);
+  const wordsOf = new Map([...Object.entries(mem?.narrowed ?? {}).map(([q, n]): [string, string[]] => [q, n.words]), ...ownWords]);
+  const sentAs = (q: string) => withAny(q, wordsOf.get(phraseKey(q)));
   const postsFor = (q: string) => {
     const base = Math.min(isPlaceBound(q) ? dc.maxPostsPerQuery : dc.globalMaxPostsPerQuery, capOf.get(phraseKey(q)) ?? Infinity);
-    return dc.queryYield && isProvenDry(history.get(q)) ? Math.min(base, dc.queryYieldMinPosts) : base;
+    // The history of the search as it is sent: a phrase narrowed today starts with a clean record.
+    const sent = sentAs(q), h = history.get(sent), known = recordOf(sent, history, mem);
+    // With the memory, a lead counts for every phrase that found it, not only for the first.
+    if (dc.queryYield && h && isProvenDry({ ...h, leads: known.leads })) return Math.min(base, dc.queryYieldMinPosts);
+    if (trials.has(phraseKey(q))) return Math.min(base, dc.learnTrialPosts);
+    // The owner's own cap for a phrase (query_max_posts) is never raised.
+    return capOf.has(phraseKey(q)) ? base : deeper(base, known, mem?.searches[sent]);
   };
+  // The memory adds its learned phrases and puts the most promising searches first, so whatever
+  // limit cuts a run short (daily or run budget, Apify's month) cuts the weakest ones.
+  const trials = new Set((mem ? activeLearned(mem) : []).filter((l) => l.state === 'trial').map((l) => l.phrase));
+  const wantedQueries = d.fetch === false ? [] : searchQueries(d.spec, plan, dc.hiringLeads);
+  if (mem && d.fetch !== false) {
+    const have = new Set(wantedQueries.map(phraseKey));
+    wantedQueries.push(...activeLearned(mem).filter((l) => !have.has(l.phrase)).map((l) => `"${l.phrase}"`));
+    const worth = new Map(wantedQueries.map((q) => [q, promise(recordOf(sentAs(q), history, mem))]));
+    wantedQueries.sort((a, b) => worth.get(b)! - worth.get(a)!);
+    const learnedNow = activeLearned(mem).length;
+    log(`memory: ${mem.runs} runs remembered, ${learnedNow} learned phrases in use (${trials.size} on trial), ${wantedQueries.filter((q) => postsFor(q) <= dc.queryYieldMinPosts && !trials.has(phraseKey(q))).length} dry phrases held back`);
+  }
   const queries: string[] = [];
   let planned = 0;
-  for (const q of d.fetch === false ? [] : searchQueries(d.spec, plan, dc.hiringLeads)) {
+  for (const q of wantedQueries) {
     const cost = postsFor(q) * dc.apifyUsdPerPost;
     if (planned + cost > dayLeft * 0.5) break;
     planned += cost;
     queries.push(q);
   }
-  const wanted = searchQueries(d.spec, plan, dc.hiringLeads).length;
+  const wanted = wantedQueries.length;
   if (d.fetch !== false && queries.length < wanted) {
     report.note = `daily budget: ran ${queries.length} of ${wanted} queries`;
     log(report.note);
@@ -151,15 +184,18 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
     }
   };
   let stop = false;
-  const jobs = queries.map((q, i) => async () => {
+  const narrow = { searches: 0, posts: 0, onTopic: 0 };
+  /** For the memory: which posts each search returned, also those another search found first. */
+  const returned: { sent: string; keys: string[]; full: boolean }[] = [];
+  const search = (q: string, sent: string, label: string) => async () => {
     if (stop) return;
     let posts: Post[];
     try {
-      const got = await reserve(postsFor(q) * dc.apifyUsdPerPost, () => d.fetchPosts(q, postsFor(q)));
+      const got = await reserve(postsFor(q) * dc.apifyUsdPerPost, () => d.fetchPosts(sent, postsFor(q)));
       if (!got) return;
       posts = got;
     } catch (e: any) {
-      log(`apify failed for ${q}: ${e?.message ?? e}`);
+      log(`apify failed for ${sent}: ${e?.message ?? e}`);
       // A run that started still costs money: its own cost when known, the worst case when the
       // start itself is in doubt (3 Dec 2026: $2.56 spent that the run budget never saw).
       spend('apify', e instanceof ApifyRunError ? e.usd : e?.kind === 'uncertain' ? postsFor(q) * dc.apifyUsdPerPost : 0);
@@ -171,9 +207,18 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
     // The run's real cost when the fetcher reports it (empty searches are billed too), else the estimate.
     spend('apify', Math.max(Number((posts as Post[] & { usd?: number }).usd) || 0, posts.length * dc.apifyUsdPerPost));
     take(posts);
-    log(`query ${i + 1}/${queries.length}: ${posts.length} posts  ${q}`);
+    // LinkedIn gives a few posts less than asked for when there are more (46-49 of 50, 13 Dec 2026).
+    returned.push({ sent, keys: posts.map(dedupeKey), full: posts.length >= postsFor(q) * 0.9 });
+    if (sent !== q) {
+      const words = wordsOf.get(phraseKey(q))!.map((w) => w.toLowerCase());
+      narrow.searches++;
+      narrow.posts += posts.length;
+      narrow.onTopic += posts.filter((p) => words.some((w) => p.text.toLowerCase().includes(w))).length;
+    }
+    log(`${label}: ${posts.length} posts  ${sent}`);
     await checkpoint(); // these posts are paid for
-  });
+  };
+  const jobs = queries.map((q, i) => search(q, sentAs(q), `query ${i + 1}/${queries.length}`));
 
   // The country-filtered index: every keyword set, only posts from the target countries.
   const countries = [...new Set(plan.targets.map((x) => x.country))];
@@ -197,6 +242,18 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
     }));
   }
   await pool(jobs, dc.fetchConcurrency);
+  // The safety net of query_with_any. LinkedIn took an AND (...) group on the place searches of
+  // Nov 2026, but OR-groups of other words once returned nothing (31 Oct). When every narrowed
+  // search comes back empty, the form itself is refused: the phrases are searched as they were
+  // before, so narrowing can never cost leads. One or two empty ones are just a quiet day.
+  if (narrow.searches) {
+    log(`narrowed searches: ${narrow.searches}, ${narrow.posts} posts, ${narrow.onTopic} with a topic word`);
+    if (narrow.searches >= 3 && narrow.posts === 0) {
+      log('every narrowed search came back empty: searching those phrases without the extra words');
+      const plain = queries.filter((q) => sentAs(q) !== q);
+      await pool(plain.map((q, i) => search(q, q, `plain ${i + 1}/${plain.length}`)), dc.fetchConcurrency);
+    }
+  }
   report.fresh = fresh.length;
   if (overBudget) {
     report.note = [report.note, `Apify run budget ($${d.budget!.limit}): ${overBudget} searches left for the next run`].filter(Boolean).join('; ');
@@ -213,7 +270,9 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
   }
   // Posts whose profile lookup failed last time get it now, with every run; so do posts the AI
   // could not read because Claude was unavailable (needs_ai: no Apify call, AI cost only).
-  const stuck = t.posts.filter((p) => (p.verdict === 'needs_profile' || p.verdict === 'needs_ai') && !fresh.some((f) => f.rec === p));
+  // Before needs_ai existed such posts were left "unclassified" for good: 106 of the 216 posts of
+  // the 14 Dec 20:05 run, which made 1 lead. They get their reading too.
+  const stuck = t.posts.filter((p) => (p.verdict === 'needs_profile' || p.verdict === 'needs_ai' || (p.verdict === 'unclassified' && AI_DOWN.test(p.reason ?? ''))) && !fresh.some((f) => f.rec === p));
   for (const rec of stuck) fresh.push({ post: postFromRec(rec), rec });
   if (stuck.length) log(`${stuck.length} posts from earlier runs still waiting for their author's profile or the AI`);
 
@@ -338,6 +397,37 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
   }
   await checkpoint();
   await saving;
+
+  // 7. learn. Everything above is saved; a problem here never costs the run.
+  if (mem && d.fetch !== false && returned.length) {
+    try {
+      const verdictOf = new Map(fresh.map((f) => [dedupeKey(f.post), f.rec.verdict]));
+      report.learned.push(...rememberRun(mem, returned.map((r) => ({
+        sent: r.sent, returned: r.keys.length, full: r.full, verdicts: [...new Set(r.keys)].flatMap((k) => verdictOf.get(k) ?? []),
+      })), d.now()));
+      // Five posts are enough to see whether LinkedIn honours the extra words or ignores them.
+      if (narrow.posts >= 5) mem.narrowing_works = narrow.onTopic >= narrow.posts * 0.7;
+      const words = [...new Set([...Object.values(d.spec.query_with_any ?? {}).flat(), 'ads', 'marketing', 'media', 'performance', 'paid'].map((w) => w.toLowerCase()))];
+      report.learned.push(...learnNarrowing(mem, t.posts, words, new Set(ownWords.map(([q]) => q)), d.now()));
+      await d.memory!.save();
+      const room = Math.min(dc.learnPerDay, dc.learnMaxTrials - activeLearned(mem).filter((l) => l.state === 'trial').length);
+      const due = !mem.suggested_at || d.now().getTime() - Date.parse(mem.suggested_at) >= 20 * 3_600_000;
+      if (room > 0 && due) {
+        const s = await suggestPhrases(d.llm, dc.plannerModel, mem, {
+          service: d.spec.service ?? phrases.join(', '), phrases: wantedQueries.map(phraseKey), posts: t.posts, history: queryHistory(t.posts), max: room,
+        }, d.now());
+        spend('claude-learn', s.usd);
+        report.learned.push(...s.news);
+        for (const r of s.refused) log(`not tried: ${r}`);
+        await d.memory!.save();
+        await checkpoint();
+        await saving;
+      }
+      for (const n of report.learned) log(`learned: ${n}`);
+    } catch (e: any) {
+      log(`learning skipped this run: ${e?.message ?? e}`);
+    }
+  }
   return report;
 }
 
@@ -440,15 +530,17 @@ async function judge(d: DiscoverDeps, plan: Plan, phrases: string[], places: Pla
 /** The final verdict of a post that passed the content checks, once its location is known. */
 const located = (kind: LeadKind, where: string) => (where === 'keep' ? kind : where);
 
-export interface QueryHistory { posts: number; leads: number; days: number }
+export interface QueryHistory { posts: number; leads: number; days: number; value: number }
 
 /** Per search phrase: posts bought, leads made, and on how many different days it was searched. */
 export function queryHistory(posts: PostRec[]): Map<string, QueryHistory> {
   const out = new Map<string, QueryHistory & { dayset: Set<string> }>();
   for (const p of posts) {
-    const h = out.get(p.query) ?? { posts: 0, leads: 0, days: 0, dayset: new Set<string>() };
+    // A post nobody read says nothing about its phrase (119 of them on 14 Dec 2026).
+    if (UNREAD.has(p.verdict)) continue;
+    const h = out.get(p.query) ?? { posts: 0, leads: 0, days: 0, value: 0, dayset: new Set<string>() };
     h.posts++;
-    if (p.lead_id) h.leads++;
+    if (p.lead_id) { h.leads++; h.value += valueOf(p.verdict); }
     h.dayset.add(String(p.fetched_at).slice(0, 10));
     h.days = h.dayset.size;
     out.set(p.query, h);
@@ -458,6 +550,15 @@ export function queryHistory(posts: PostRec[]): Map<string, QueryHistory> {
 
 /** A phrase as written in the input or as searched ("\"looking for a freelance\""): unquoted, lower case, single spaces. */
 const phraseKey = (q: string) => q.replace(/"/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+/** "phrase" AND ("ads" OR "marketing"): the phrase, in posts that also carry one of the words. */
+export const withAny = (q: string, words: string[] | undefined) => {
+  const w = (words ?? []).map((x) => x.replace(/["()]/g, '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  return w.length ? `${q} AND (${w.map((x) => `"${x}"`).join(' OR ')})` : q;
+};
+
+/** Reasons that mean Claude was down, not that this one post could not be read (llm.ts). */
+const AI_DOWN = /^Claude API (has no credits|key rejected|refused this key)/;
 
 /** A phrase searched on 2+ days, 40+ posts, never a lead (QUERY_YIELD=on gives it fewer posts). */
 export const isProvenDry = (h: QueryHistory | undefined) => !!h && h.days >= 2 && h.posts >= 40 && h.leads === 0;

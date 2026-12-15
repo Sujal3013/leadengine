@@ -125,6 +125,11 @@ export function summarize(report: Any, m: RunMeta): Summary {
       for (const [q, x] of top) md.push(`| ${q} | ${x.posts} | ${x.leads} |`);
       md.push('', '</details>', '');
     }
+    const learned: string[] = posts.flatMap((p) => p.learned ?? []);
+    if (learned.length) {
+      lines.push(`Learned     ${learned.join(' · ')}`);
+      md.push('### What the search learned', '', ...learned.map((x) => `- ${x}`), '');
+    }
     if (top.length) {
       lines.push('::group::Posts and leads per phrase (phrases with no posts are left out)');
       for (const [q, x] of top) lines.push(`  ${String(x.posts).padStart(3)} posts ${String(x.leads).padStart(2)} leads  ${q}`);

@@ -352,3 +352,66 @@ test('a company author given as ".../company/x/posts" is looked up and matched a
   assert.equal(t.posts[0].verdict, 'keep', 'decided, not left waiting');
   assert.equal(t.leads[0].linkedin_url, 'https://www.linkedin.com/company/calmunity');
 });
+
+// ------------------------------------------------------------------ broad phrases, 15 Dec 2026
+
+const broad = { ...spec, queries: ['looking for a freelance', 'hiring a freelance', 'freelance marketer', 'need a media buyer'] };
+const words = { 'Looking for a  freelance': ['ads', 'marketing'], 'hiring a freelance': ['ads', 'marketing'], 'freelance marketer': ['ads', 'media'] };
+
+test('query_with_any: a broad phrase is searched with its topic words; other phrases as written', async () => {
+  const asked: [string, number | undefined][] = [];
+  const log: string[] = [];
+  const store = new PlanStore();
+  await discover({
+    store, spec: { ...broad, query_with_any: words, query_max_posts: { 'hiring a freelance': 25 } }, cfg: cfg({ globalMaxPostsPerQuery: 50 }), llm: new GateLlm(), now: () => new Date(), log: (m) => log.push(m),
+    fetchPosts: async (q, max) => {
+      asked.push([q, max]);
+      return q.startsWith('"hiring') ? [normalizePost(shortPost('1', 'Shop Owner', 'Hiring a freelance specialist for our Meta ads, remote'), q)!] : [];
+    },
+  });
+  assert.deepEqual(asked.sort(), [
+    ['"freelance marketer" AND ("ads" OR "media")', 50],
+    ['"hiring a freelance" AND ("ads" OR "marketing")', 25],
+    ['"looking for a freelance" AND ("ads" OR "marketing")', 50],
+    ['"need a media buyer"', 50],
+  ], 'the cap of the plain phrase still applies, and no second search');
+  assert.equal((await store.load()).posts[0].query, '"hiring a freelance" AND ("ads" OR "marketing")', 'the search is recorded as it was sent');
+  assert.ok(log.includes('narrowed searches: 3, 1 posts, 1 with a topic word'));
+  const { validateSpec } = await import('../src/storage/workbook.ts');
+  assert.throws(() => validateSpec({ ...broad, query_with_any: { 'freelance marketer': [] } }), /needs a list of words/);
+  assert.throws(() => validateSpec({ ...broad, query_with_any: { 'freelance marketer': 'ads' as any } }), /needs a list of words/);
+});
+
+test('query_with_any: when LinkedIn returns nothing for every narrowed search, the phrases are searched plain', async () => {
+  const asked: string[] = [];
+  const store = new PlanStore();
+  await discover({
+    store, spec: { ...broad, query_with_any: words }, cfg: cfg({ profileFetch: 'with_post' }), llm: new GateLlm(), now: () => new Date(),
+    fetchPosts: async (q) => {
+      asked.push(q);
+      return q === '"hiring a freelance"' ? [normalizePost(shortPost('1', 'Shop Owner', 'Hiring a freelance specialist for our Meta ads, remote'), q)!] : [];
+    },
+  });
+  assert.equal(asked.length, 7, '4 searches, then the 3 broad phrases again');
+  assert.deepEqual(asked.slice(4).sort(), ['"freelance marketer"', '"hiring a freelance"', '"looking for a freelance"']);
+  assert.equal((await store.load()).leads.length, 1, 'the lead is not lost');
+});
+
+test('unread posts do not count against their phrase, and posts left unread when Claude had no credits are judged', async () => {
+  const rec = (n: number, day: string, verdict: string) => ({ query: '"broad"', fetched_at: `2026-12-${day}T10:00:00.000Z`, lead_id: 0, post_id: `u${n}`, verdict }) as PostRec;
+  const half = [...Array.from({ length: 30 }, (_, i) => rec(i, '13', 'off_topic')), ...Array.from({ length: 30 }, (_, i) => rec(100 + i, '14', 'unclassified'))];
+  assert.equal(isProvenDry(queryHistory(half).get('"broad"')), false, '30 read posts are not 40');
+
+  const store = new PlanStore();
+  const posts = [shortPost('1', 'Sara Khan', 'Can anyone recommend a Meta ads agency?'), shortPost('2', 'Odd Post', 'Can anyone recommend a Meta ads agency, please?')];
+  const go = (raw: any[]) => discover({ store, spec, cfg: cfg({ profileFetch: 'with_post' }), llm: new GateLlm(), now: () => new Date(), fetchPosts: fetcher(raw) });
+  await go(posts);
+  const t = await store.load();
+  t.leads.length = 0;
+  Object.assign(t.posts[0], { verdict: 'unclassified', lead_id: 0, reason: 'Claude API has no credits: add credits at platform.claude.com -> Settings -> Billing' });
+  Object.assign(t.posts[1], { verdict: 'unclassified', lead_id: 0, reason: 'claude-haiku-5-5 declined this request' });
+  await store.save(t);
+  await go([]);
+  const v = new Map((await store.load()).posts.map((p) => [p.post_id, p.verdict]));
+  assert.deepEqual([v.get('1'), v.get('2')], ['keep', 'unclassified'], 'a post Claude declined is not asked about for ever');
+});

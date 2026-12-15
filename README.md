@@ -111,6 +111,7 @@ added to the same file (`inputs/examples/example.json`), and they are enriched a
 | `exclude_locations` | no | countries to leave out, anywhere else counts (`["India", "Pakistan"]`) |
 | `queries` | no | exact phrases to search, each as one quoted phrase, instead of the planner's queries (`inputs/meta-ads-buyers.json`). Not part of the workbook's identity, so phrases can be added or dropped run to run. See `node scripts/analysis/scorecard.ts` for what each one brought |
 | `query_max_posts` | no | phrase -> most posts it may bring, when lower than `DISCOVERY_GLOBAL_MAX_POSTS` (e.g. `{"looking for a freelance": 20}`): for broad openings that fill up with other trades. Matched without quotes, case or extra spaces. Not part of the workbook's identity |
+| `query_with_any` | no | phrase -> words of which a post must carry at least one (e.g. `{"hiring a freelance": ["ads", "marketing"]}`), searched as `"hiring a freelance" AND ("ads" OR "marketing")`. For broad phrases: LinkedIn reads "marketer", "marketing" and "market" as one word, so they bring every trade, and every post is paid for. If all narrowed searches of a run (3 or more) come back empty, the phrases are searched plain in the same run. The log line `narrowed searches: 7, 43 posts, 41 with a topic word` shows whether it works |
 | `leads[]` | no | people you already have. Only `linkedin_url` is required per lead |
 | `leads[].first_name`, `last_name`, `company` / `company_domain` | recommended | BetterContact needs name + company. FullEnrich can work from the LinkedIn URL alone |
 | `leads[].country` | recommended | ISO code (`AE`, `US`, `GB`…). Lets bare phone numbers be read correctly |
@@ -600,12 +601,27 @@ page, or if the lookup fails, the qualifying post is used. `LAST_POST_LOOKUP=off
 | `PROFILE_FETCH` | after_gate | `after_gate`: posts are bought without the author's profile ($0.002), the AI judges them, and only the authors of posts that pass are looked up (`harvestapi/linkedin-profile-scraper` or `harvestapi/linkedin-company`, $0.004 each); the location then decides. `with_post`: the profile comes with every post ($0.004) |
 | `APIFY_USD_PER_SHORT_POST`, `APIFY_USD_PER_PROFILE` | 0.002, 0.004 | prices used for the budget and the Spend tab in `after_gate` mode |
 | `GATE_SECOND_OPINION` | on | posts that pass every content check, and strong asks (buyer score 60+) that are dropped, are read a second time; on disagreement a third reading decides |
-| `QUERY_YIELD`, `QUERY_YIELD_MIN_POSTS` | off, 10 | `on`: a phrase searched on 2+ days with 40+ posts and no lead gets only this many posts per run. It is never removed |
+| `QUERY_YIELD`, `QUERY_YIELD_MIN_POSTS` | on, 10 | `on` (since 15 Dec 2026): a phrase searched on 2+ days with 40+ posts and no lead gets only this many posts per run. It is never removed |
+| `LEARN`, `LEARN_TRIAL_POSTS`, `LEARN_MAX_TRIALS`, `LEARN_PER_DAY` | on, 10, 8, 3 | the search learns from its runs, see below |
 | `LEAD_MAX_AGE_DAYS` | 1 | a post older than this (plus 6 hours of grace) is `too_old` (no AI call); a lead older than this leaves the Leads tab for "Older Leads" (nothing is deleted). 0 = no limit |
 | `OK_LANGUAGES` | `en,hi` | languages a post or job may require; another required language is `language_required`. A post that needs the provider in a given place is `local_only` |
 | `GAMBLING_MIXED` | drop | gambling or illegal work is always `restricted_business`; `keep` lets through agencies that only list gambling among many client sectors |
 | `JOB_BOARD_LEADS` | on | a recruiter's or jobs page's post that passes the checks (not from an excluded country, not a big company's salaried hire) is a secondary lead: verdict `job_board`, Priority "2 - Job board", own sheet tab "Job Board Leads" |
 | `APIFY_RUN_BUDGET_USD` | 2 | Apify money one complete run may spend: posts, author lookups, latest posts and jobs. A call starts only when its worst case fits; the rest waits for the next run. `daily.sh` shares one budget between its steps through `APIFY_RUN_BUDGET_FILE` |
+
+**The search learns from its runs** (`src/discovery/memory.ts`, since 15 Dec 2026). Each workbook has a
+`<workbook>.memory.json` with what every search brought (phrases and counts, no names). With it:
+
+- phrases that make leads are searched first; one that makes a lead per 20 posts or better (2+ leads) and
+  filled its cap gets twice the posts, up to 100. A cap set in `query_max_posts` is never raised;
+- once a day Claude Sonnet reads how real buyers worded their asks and proposes new phrases. Each is checked
+  against all stored posts first; at most 3 a day start on trial (10 posts a run). A lead makes a phrase
+  permanent; 30 posts or 14 runs without one drop it;
+- broad phrases get topic words (as `query_with_any`) when the stored posts show that no lead would be lost,
+  and only after a narrowed search has worked on LinkedIn.
+
+What changed is in the log (`learned: ...`) and on the GitHub run page ("What the search learned").
+`LEARN=off` switches all of it off; deleting the memory file makes it start again.
 
 **The owner's rules (3 Dec 2026).** Leads are from the last 24 hours. Buyers' own asks come first
 (Priority 1), recruiters' and job pages' posts second (Priority 2). New drop verdicts: `too_old`,

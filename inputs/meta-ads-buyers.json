@@ -124,11 +124,45 @@
     "our current agency",
     "fired our agency",
     "white label media buyer",
-    "white label meta ads"
+    "white label meta ads",
+    "looking for a marketing partner",
+    "looking for an advertising agency",
+    "looking for a media agency",
+    "looking for a digital agency",
+    "looking for a marketing expert",
+    "looking for a paid media",
+    "looking for a google ads",
+    "freelance google ads",
+    "hiring a marketing agency",
+    "recommendations for a marketing agency"
   ],
+  "query_with_any": {
+    "hiring a freelance": ["ads", "marketing"],
+    "looking for a freelance": ["ads", "marketing"],
+    "freelance marketer": ["ads", "media"],
+    "freelance digital marketer": ["ads", "performance"],
+    "hiring a digital marketer": ["ads", "paid"],
+    "hiring a social media marketer": ["ads", "paid"],
+    "we are looking for a performance": ["ads", "marketing"]
+  },
   "query_max_posts": {
-    "looking for a freelance": 20,
-    "hiring a freelance": 20
+    "hiring a freelance": 25,
+    "looking for a freelance": 25,
+    "freelance marketer": 25,
+    "freelance digital marketer": 25,
+    "hiring a digital marketer": 25,
+    "hiring a social media marketer": 25,
+    "we are looking for a performance": 25,
+    "looking for a marketing partner": 15,
+    "looking for an advertising agency": 15,
+    "looking for a media agency": 15,
+    "looking for a digital agency": 15,
+    "looking for a marketing expert": 15,
+    "looking for a paid media": 15,
+    "looking for a google ads": 15,
+    "freelance google ads": 15,
+    "hiring a marketing agency": 15,
+    "recommendations for a marketing agency": 15
   },
   "jobs": {
     "keywords": [

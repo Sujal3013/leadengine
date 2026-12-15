@@ -37,7 +37,8 @@ export const GateSchema = z.object({
     'true when the post requires the provider (person or agency) to be in a given place: based in / located in / from a city, ' +
     'country or region ("agency based in Cairo", "Egyptian agency", "local agency", "based in the US, CA or EU", "LATAM only"), or to work ' +
     'on-site, hybrid or in person, or to live in a certain time zone. false when remote work from anywhere is fine, or when the place ' +
-    'named is only where the CLIENT\'s business or market is ("our Dubai store", "campaigns for the Saudi market")'),
+    'named is only where the CLIENT\'s business or market is ("our Dubai store", "campaigns for the Saudi market"). Also false when the place is only ' +
+    'a wish ("local preferred", "ideally London based"), or when EXPERIENCE of a market or its rules is asked for ("experience running ads in Australia")'),
   required_place: z.string().nullable().describe('the place the provider must be in, in a few words, when local_provider_required; else null'),
   required_country: z.string().nullable().describe('ISO alpha-2 country of required_place when it is one country (e.g. "IN" for "an agency in Gurgaon"); null for a region or several countries, or when nothing is required'),
   languages_required: z.array(z.string()).describe(
