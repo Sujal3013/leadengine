@@ -69,6 +69,8 @@ if ! mkdir "$LOCK" 2>/dev/null; then
   fi
 fi
 trap 'rm -rf "$LOCK"' EXIT
+# For the hourly "Due?" check on GitHub (scripts/ops/due.ts): this slot has its run, whatever happens next.
+echo "$(date +%s)" > output/.last-run
 
 RETRIES="$(setting RUN_RETRIES 1)"               # a failed step is tried again this many times
 RETRY_MIN="$(setting RUN_RETRY_DELAY_MIN 15)"      # minutes to wait before that

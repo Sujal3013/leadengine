@@ -12,11 +12,11 @@ name: leads
 
 on:
   schedule:
-    # Cron is UTC: 04:07 / 16:07 UTC = 09:37 / 21:37 IST. GitHub often starts scheduled runs
-    # 5-30 min late and drops some at busy times, worst at the top of the hour (its docs): the
-    # 09:30 IST run of 14 Dec 2026 (cron '0 4,16') never started. Minute 7 avoids that peak;
-    # run.sh's catch-up searches any missed time on the next run (up to 48 h).
-    - cron: '7 4,16 * * *'
+    # Every hour, at minute 17 (away from GitHub's busy top of the hour). The "Due?" step lets only the
+    # first start after each slot (RUN_SLOTS, 09:30 and 21:30 IST) do the run; the others stop in about
+    # a minute. Two fixed cron times did not work: GitHub started them 3.5 and 7 h late (16 Dec 2026)
+    # and dropped others (14 and 15 Dec), so runs had to be started by hand.
+    - cron: '17 * * * *'
   workflow_dispatch:   # Actions tab -> leads -> Run workflow (on main: the saved state lives there)
     inputs:
       window_hours:
@@ -59,6 +59,7 @@ jobs:
       RUN_SKIP_SEEN: ${{ inputs.window_hours && 'off' || 'on' }}   # hours typed in the form are searched in full
       RUN_JOBS: ${{ inputs.jobs || 'on' }}
       LEARN: ${{ inputs.learn || 'on' }}              # the search memory (src/discovery/memory.ts); scheduled runs: on
+      RUN_SLOTS: '09:30,21:30'              # IST; a run by hand up to an hour before a slot counts for it
       RUN_CONSOLE: ${{ vars.RUN_CONSOLE || 'steps' }}   # repo variable RUN_CONSOLE=full once the repo is private
     steps:
       - uses: actions/checkout@v4
@@ -112,7 +113,14 @@ jobs:
           rm -rf output/.run.lock
           mkdir -p output
 
+      # Hourly starts: only the first one after a slot runs. A run started by hand always runs.
+      - name: Due?
+        id: due
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then node scripts/ops/due.ts; else echo "run=yes" >> "$GITHUB_OUTPUT"; fi
+
       - name: Run
+        if: steps.due.outputs.run == 'yes'
         env:
           APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -126,13 +134,13 @@ jobs:
       # bought again. Not after a cancelled run (a file may be half written), and not when the state
       # could not be unpacked (an empty output/ would replace the good one).
       - name: Pack state
-        if: (success() || failure()) && steps.unpack.outcome == 'success'
+        if: (success() || failure()) && steps.unpack.outcome == 'success' && steps.due.outputs.run == 'yes'
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
         run: bash scripts/ops/gh-state.sh pack .state/output.enc --exclude=output/logs --exclude=output/.run.lock output
 
       - name: Save state
-        if: (success() || failure()) && steps.unpack.outcome == 'success'
+        if: (success() || failure()) && steps.unpack.outcome == 'success' && steps.due.outputs.run == 'yes'
         uses: actions/cache/save@v4
         with:
           path: .state/output.enc
@@ -142,7 +150,7 @@ jobs:
       # cannot be downloaded, this can. To open on the Mac, after unzipping the artifact:
       #   bash scripts/ops/gh-state.sh unpack run-output.enc ~/Downloads/leadengine-run
       - name: Pack log and workbooks
-        if: always() && steps.unpack.outcome == 'success'
+        if: always() && steps.unpack.outcome == 'success' && steps.due.outputs.run == 'yes'
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
         shell: bash
@@ -154,7 +162,7 @@ jobs:
           bash scripts/ops/gh-state.sh pack .state/run-output.enc "${files[@]}"
 
       - name: Upload log and workbooks
-        if: always() && steps.unpack.outcome == 'success'
+        if: always() && steps.unpack.outcome == 'success' && steps.due.outputs.run == 'yes'
         uses: actions/upload-artifact@v4
         with:
           name: run-output-${{ github.run_id }}-${{ github.run_attempt }}

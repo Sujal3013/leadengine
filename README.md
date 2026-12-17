@@ -1060,6 +1060,7 @@ systemd timer in `deploy/` on a server or by the GitHub Actions workflow `.githu
 | `RUN_INPUT` | `inputs/meta-ads-buyers.json` | the search file the server runs |
 | `RUN_WINDOW_HOURS` | 12 | posts and jobs of the last N hours in every run |
 | `RUN_CATCH_UP` | on | posts and jobs each remember when their last successful run started (`output/.window-posts`, `.window-jobs`). A run that starts late, or follows a failed or skipped run, searches back to that moment instead (whole hours for posts; 5 min late still counts as on time). `off` = always exactly `RUN_WINDOW_HOURS` |
+| `RUN_SLOTS` | 09:30,21:30 | GitHub Actions starts the workflow every hour; only the first start after each of these IST times runs (`scripts/ops/due.ts`), the others stop in about a minute. Fixed cron times were started up to 7 h late or not at all (Dec 2026). A run started by hand always runs and counts for a slot up to an hour later |
 | `RUN_SKIP_SEEN` | on | a run that starts soon after the last successful one searches only the new hours (plus 1 h of overlap) instead of buying the same posts and jobs again. `off` = always the full window; hours typed into the GitHub form switch it off for that run |
 | `USD_INR` | 92 | rupees per dollar, for the cost per lead in the run summary |
 | `RUN_WINDOW_MAX_HOURS` | 48 | catch-up never reaches further back than this (the oldest a lead may be). The run's Apify budget still caps a long catch-up |

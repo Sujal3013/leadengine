@@ -74,3 +74,16 @@ test('website emails: only the site\'s own domain (or a free mailbox) counts', a
   assert.equal(ownSiteEmail('owner@gmail.com', 'https://veravista.ae'), true);
   assert.equal(ownSiteEmail('info@weblegrafik.com', 'https://veravista.ae'), false, 'web designer credit in the footer');
 });
+
+test('scheduled runs: the hourly start runs only for a slot that has no run yet', async () => {
+  const { isDue, lastSlot } = await import('../scripts/ops/due.ts');
+  const ist = (s: string) => Date.parse(`${s}:00+05:30`) / 1000;
+  assert.equal(lastSlot(ist('2026-12-17T10:17'), '09:30,21:30'), ist('2026-12-17T09:30'));
+  assert.equal(lastSlot(ist('2026-12-17T03:17'), '09:30,21:30'), ist('2026-12-16T21:30'), 'after midnight: last night');
+  assert.equal(isDue(ist('2026-12-17T09:47'), ist('2026-12-16T21:52'), '09:30,21:30').due, true, 'first start after the slot');
+  assert.equal(isDue(ist('2026-12-17T10:47'), ist('2026-12-17T09:47'), '09:30,21:30').due, false, 'the next hour stops');
+  assert.equal(isDue(ist('2026-12-17T09:47'), ist('2026-12-17T09:29'), '09:30,21:30').due, false, 'a run by hand just before counts');
+  assert.equal(isDue(ist('2026-12-17T14:17'), ist('2026-12-16T21:52'), '09:30,21:30').due, true, 'GitHub dropped the morning starts: caught up');
+  assert.equal(isDue(ist('2026-12-17T09:47'), null, '09:30,21:30').due, true, 'no run ever');
+  assert.throws(() => lastSlot(0, 'morning'), /RUN_SLOTS/);
+});
