@@ -41,6 +41,12 @@ export interface SearchMemory {
   narrowed: Record<string, { words: string[]; at: string; why: string }>;
   /** LinkedIn answered a narrowed search with posts on the topic: learned narrowing may be used. */
   narrowing_works?: boolean;
+  /** Phrases searched without the home country's words, because its posts filled their cap. */
+  abroad?: Record<string, { at: string; why: string }>;
+  /** LinkedIn honours NOT (...): true / false once seen live. Until then one phrase tries it. */
+  abroad_works?: boolean;
+  /** The values in `searches` count a home lead as half (they counted it full before 16 Dec 2026). */
+  home_weighted?: boolean;
 }
 export interface MemoryFile { data: SearchMemory; save(): Promise<void> }
 
@@ -80,12 +86,16 @@ export function stems(text: string): string[] {
 export const within = (part: string[], whole: string[]): boolean =>
   part.length > 0 && whole.some((_, i) => i + part.length <= whole.length && part.every((w, j) => whole[i + j] === w));
 
-const plain = (q: string) => q.replace(/ AND \(.+\)$/, '').replace(/"/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+const plain = (q: string) => q.replace(/ (AND|NOT) \(.+\)$/, '').replace(/"/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
 // ------------------------------------------------------------------ what a search was worth
 
-/** A buyer's ask counts full; a job board post, a known author's new ask and an in-house hire count less. */
-const VALUE: Record<string, number> = { keep: 1, job_board: 0.5, repeat_author: 0.5, hiring_lead: 0.25 };
+/**
+ * A buyer's ask counts full; a job board post, a known author's new ask and an in-house hire count
+ * less. So does a lead from the home country (home_lead, over_share): counted alike, the search kept
+ * moving its money to the phrases Indian buyers use (owner, 16 Dec 2026: 60% of the leads from abroad).
+ */
+const VALUE: Record<string, number> = { keep: 1, job_board: 0.5, repeat_author: 0.5, home_lead: 0.5, over_share: 0.5, hiring_lead: 0.25 };
 export const valueOf = (verdict: string): number => VALUE[verdict] ?? 0;
 /** Not judged (yet): says nothing about the phrase. */
 export const UNREAD = new Set(['unclassified', 'needs_ai', 'needs_profile']);
@@ -177,6 +187,60 @@ export function learnNarrowing(mem: SearchMemory, posts: PostRec[], words: strin
   return news;
 }
 
+// ------------------------------------------------------------------ searches without the home country
+
+/**
+ * India words for NOT (...). On the stored posts of Nov-Dec 2026 these five are in about 29% of the
+ * Indian authors' posts and in 1% of the others'. Few on purpose: LinkedIn may refuse long queries.
+ */
+export const HOME_WORDS: Record<string, string[]> = { IN: ['India', 'Mumbai', 'Delhi', 'Noida', 'Bengaluru'] };
+const hasAny = (text: string, words: string[]) => words.some((w) => new RegExp(`\\b${w}\\b`, 'i').test(text));
+
+/** The search with the home country's words ruled out, when the memory says so for this phrase. */
+export function abroadQuery(sent: string, mem: SearchMemory | undefined, home: string): string {
+  const words = HOME_WORDS[home];
+  const key = plain(sent);
+  if (!mem?.abroad?.[key] || !words || mem.abroad_works === false) return sent;
+  // Not seen live yet: only the first phrase tries it, so a refusal costs one search, not many.
+  if (!mem.abroad_works && Object.keys(mem.abroad)[0] !== key) return sent;
+  return `${sent} NOT (${words.map((w) => `"${w}"`).join(' OR ')})`;
+}
+
+/**
+ * A phrase that filled its cap while a quarter or more of its posts name India is searched without
+ * those words from then on: the cap then reaches posts from abroad it was cut off from. A phrase
+ * below its cap already returns everything, so there it would only lose Indian leads.
+ */
+export function learnAbroad(mem: SearchMemory, searches: { sent: string; full: boolean; texts: string[] }[], home: string, now: Date): string[] {
+  const words = HOME_WORDS[home];
+  if (!words) return [];
+  const news: string[] = [];
+  const tried = searches.filter((s) => s.sent.includes(' NOT ('));
+  const texts = tried.flatMap((s) => s.texts);
+  if (texts.length >= 5) {
+    const works = texts.filter((t) => hasAny(t, words)).length <= texts.length * 0.1;
+    if (works !== mem.abroad_works) news.push(works ? 'searching without India words works on LinkedIn: used for every phrase that fills up with posts from India' : 'LinkedIn ignores the "without India words" part: no longer used');
+    mem.abroad_works = works;
+  }
+  if (mem.abroad_works === false) return news;
+  for (const s of searches) {
+    const key = plain(s.sent);
+    if (!s.full || s.texts.length < 8 || mem.abroad?.[key]) continue;
+    const n = s.texts.filter((t) => hasAny(t, words)).length;
+    if (n < s.texts.length * 0.25) continue;
+    (mem.abroad ??= {})[key] = { at: now.toISOString(), why: `${n} of ${s.texts.length} posts named India and the search was full` };
+    news.push(`"${key}" is searched without India words next time (${mem.abroad[key].why})`);
+  }
+  return news;
+}
+
+/** Once: values recorded before home leads counted half are recounted from the stored posts. */
+export function weighHome(mem: SearchMemory, history: Map<string, Yield>): void {
+  if (mem.home_weighted) return;
+  for (const [sent, log] of Object.entries(mem.searches)) log.value = Math.min(log.value, Math.max(history.get(sent)?.value ?? 0, log.leads * 0.5));
+  mem.home_weighted = true;
+}
+
 // ------------------------------------------------------------------ new phrases
 
 const SuggestSchema = z.object({
@@ -196,6 +260,7 @@ You get the asks of posts that became leads, and what each searched phrase has b
 - not a phrase already searched, not one that only adds words to a searched phrase, not a retired one
 - never a person, company, brand, city or country name, no hashtags, no numbers
 - no salaried-job wording ("executive", "intern", "full-time")
+- at least two of three from how buyers in the US, UK, Canada, Australia, the Gulf or Europe ask: most leads so far are from India, and more are wanted from abroad. Each ask starts with its country
 Fewer good phrases are better than many weak ones.`;
 
 export interface SuggestInput {
@@ -205,6 +270,8 @@ export interface SuggestInput {
   posts: PostRec[];
   history: Map<string, Yield>;
   max: number;
+  /** Leads from here are shown as such; asks from abroad come first. */
+  home?: string;
 }
 
 const clip = (t: string) => t.replace(/https?:\/\/\S+|\S+@\S+|\+?\d[\d\s().-]{7,}\d/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 350);
@@ -212,7 +279,7 @@ const clip = (t: string) => t.replace(/https?:\/\/\S+|\S+@\S+|\+?\d[\d\s().-]{7,
 /** Asks Claude for new phrases and keeps those that pass vet(); they start as trials. */
 export async function suggestPhrases(llm: Llm, model: string, mem: SearchMemory, d: SuggestInput, now: Date): Promise<{ news: string[]; usd: number; refused: string[] }> {
   const asks = d.posts.filter((p) => p.verdict === 'keep' || p.verdict === 'repeat_author' || p.verdict === 'job_board')
-    .sort((a, b) => b.fetched_at.localeCompare(a.fetched_at)).slice(0, 30);
+    .sort((a, b) => Number(a.country === d.home) - Number(b.country === d.home) || b.fetched_at.localeCompare(a.fetched_at)).slice(0, 30);
   // With almost nothing to learn from, the answer would be a guess that costs money to check.
   if (asks.length < 3) return { news: [], usd: 0, refused: [] };
   const rows = d.phrases.map((q) => {
@@ -221,7 +288,7 @@ export async function suggestPhrases(llm: Llm, model: string, mem: SearchMemory,
     return `${q} | ${r.posts} posts | ${r.leads} leads`;
   });
   const user = [
-    `Service: ${d.service}`, '', 'Posts that became leads:', ...asks.map((p) => `- ${clip(p.text)}`), '',
+    `Service: ${d.service}`, '', 'Posts that became leads:', ...asks.map((p) => `- [${p.country ?? '?'}] ${clip(p.text)}`), '',
     'Searched today (phrase | posts read | leads):', ...rows, '',
     `Retired: ${mem.learned.filter((l) => l.state === 'retired').map((l) => l.phrase).join(', ') || '(none)'}`,
   ].join('\n');

@@ -38,7 +38,7 @@ MAX_HOURS="$(setting RUN_WINDOW_MAX_HOURS 48)"    # catch-up never reaches furth
 [[ "$MAX_HOURS" =~ ^[0-9]+$ ]] && (( MAX_HOURS >= HOURS && MAX_HOURS <= 168 )) || { echo "RUN_WINDOW_MAX_HOURS must be $HOURS-168, got \"$MAX_HOURS\""; exit 1; }
 CATCH_UP="$(setting RUN_CATCH_UP on)"             # off = always exactly the last RUN_WINDOW_HOURS
 CONSOLE="$(setting RUN_CONSOLE full)"             # steps = only the "== " step lines on screen (the log file keeps everything)
-STEP_LINES='/^== |^discovery: |^ *(narrowed searches: |every narrowed search |memory: |learned: )|^jobs: |^judged [0-9]+: |^google sheet( <-|: job rows)|^sheet copy <- |^database <- |^apify: |^(database sync|sheet copy) failed|^Google Sheet (sync failed|refused)/{ print; fflush() }'
+STEP_LINES='/^== |^discovery: |^ *(narrowed searches: |every narrowed search |memory: |learned: |without India words: |the search without India words |country mix: )|^jobs: |^judged [0-9]+: |^google sheet( <-|: job rows)|^sheet copy <- |^database <- |^apify: |^(database sync|sheet copy) failed|^Google Sheet (sync failed|refused)/{ print; fflush() }'
 JOBS="$(setting RUN_JOBS on)"                     # off = posts only
 HC="$(setting HEALTHCHECK_URL '')"
 export APIFY_RUN_BUDGET_USD="$(setting APIFY_RUN_BUDGET_USD 2)"

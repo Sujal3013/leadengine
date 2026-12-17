@@ -26,8 +26,9 @@ import { activityId, authorPage, dedupeKey, normUrl, type FetchIndexPosts, type 
 import { classify, type GateResult } from './gate.ts';
 import { prefilter, score } from './intent.ts';
 import { AiUnavailableError, type Llm } from './llm.ts';
-import { activeLearned, deeper, learnNarrowing, promise, recordOf, rememberRun, suggestPhrases, UNREAD, valueOf, type MemoryFile } from './memory.ts';
+import { abroadQuery, activeLearned, deeper, learnAbroad, learnNarrowing, promise, recordOf, rememberRun, suggestPhrases, UNREAD, valueOf, weighHome, type MemoryFile } from './memory.ts';
 import { countryCodes, mentionedTarget, resolve, structuredSignals, targetPlaces, type Place } from './location.ts';
+import { isHomeLead, mixLeads } from './mix.ts';
 import { isPlaceBound, keywordSetsOf, makePlan, type Plan } from './planner.ts';
 
 export interface PlanHolder { plan: Plan | null }
@@ -110,7 +111,7 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
   const dayStart = new Date(d.now());
   dayStart.setUTCHours(0, 0, 0, 0);
   const dayLeft = d.cfg.dailySpendCapUsd - t.spend.filter((s) => Date.parse(s.at) >= dayStart.getTime()).reduce((a, s) => a + s.usd, 0);
-  const history = queryHistory(t.posts, dc.noJobsFrom);
+  const history = queryHistory(t.posts, dc.noJobsFrom, dc.homeCountry);
   // The input's own cap for a phrase (query_max_posts) wins when lower. Owner's option C, 14 Dec
   // 2026: "looking for a freelance" and "hiring a freelance" filled their 50 posts with developers
   // and designers (81 of 95 off topic, 2 leads, on 13 Dec). Since 15 Dec they
@@ -124,7 +125,10 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
   const mem = dc.learn ? d.memory?.data : undefined;
   const ownWords = Object.entries(d.spec.query_with_any ?? {}).map(([q, w]): [string, string[]] => [phraseKey(q), w]);
   const wordsOf = new Map([...Object.entries(mem?.narrowed ?? {}).map(([q, n]): [string, string[]] => [q, n.words]), ...ownWords]);
-  const sentAs = (q: string) => withAny(q, wordsOf.get(phraseKey(q)));
+  if (mem) weighHome(mem, history);
+  const narrowed = (q: string) => withAny(q, wordsOf.get(phraseKey(q)));
+  // A phrase that fills up with posts from India is searched without India words (memory.ts).
+  const sentAs = (q: string) => abroadQuery(narrowed(q), mem, dc.homeCountry);
   const postsFor = (q: string) => {
     const base = Math.min(isPlaceBound(q) ? dc.maxPostsPerQuery : dc.globalMaxPostsPerQuery, capOf.get(phraseKey(q)) ?? Infinity);
     // The history of the search as it is sent: a phrase narrowed today starts with a clean record.
@@ -186,7 +190,7 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
   let stop = false;
   const narrow = { searches: 0, posts: 0, onTopic: 0 };
   /** For the memory: which posts each search returned, also those another search found first. */
-  const returned: { sent: string; keys: string[]; full: boolean }[] = [];
+  const returned: { sent: string; keys: string[]; full: boolean; texts: string[] }[] = [];
   const search = (q: string, sent: string, label: string) => async () => {
     if (stop) return;
     let posts: Post[];
@@ -208,9 +212,10 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
     spend('apify', Math.max(Number((posts as Post[] & { usd?: number }).usd) || 0, posts.length * dc.apifyUsdPerPost));
     take(posts);
     // LinkedIn gives a few posts less than asked for when there are more (46-49 of 50, 13 Dec 2026).
-    returned.push({ sent, keys: posts.map(dedupeKey), full: posts.length >= postsFor(q) * 0.9 });
-    if (sent !== q) {
-      const words = wordsOf.get(phraseKey(q))!.map((w) => w.toLowerCase());
+    returned.push({ sent, keys: posts.map(dedupeKey), full: posts.length >= postsFor(q) * 0.9, texts: posts.map((p) => p.text) });
+    const topic = wordsOf.get(phraseKey(q));
+    if (topic?.length && sent !== q) {
+      const words = topic.map((w) => w.toLowerCase());
       narrow.searches++;
       narrow.posts += posts.length;
       narrow.onTopic += posts.filter((p) => words.some((w) => p.text.toLowerCase().includes(w))).length;
@@ -252,6 +257,20 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
       log('every narrowed search came back empty: searching those phrases without the extra words');
       const plain = queries.filter((q) => sentAs(q) !== q);
       await pool(plain.map((q, i) => search(q, q, `plain ${i + 1}/${plain.length}`)), dc.fetchConcurrency);
+    }
+  }
+  // The same net for NOT (...): those phrases were full last time, so nothing at all means the form
+  // is refused. They are searched as before in this run, and the memory drops the form.
+  const abroad = returned.filter((r) => r.sent.includes(' NOT ('));
+  if (abroad.length) {
+    log(`without India words: ${abroad.length} searches, ${abroad.reduce((a, r) => a + r.keys.length, 0)} posts`);
+    if (mem && !mem.abroad_works && abroad.every((r) => r.keys.length === 0)) {
+      log('the search without India words came back empty: searching as before');
+      const again = queries.filter((q) => sentAs(q) !== narrowed(q));
+      mem.abroad_works = false;
+      await pool(again.map((q, i) => search(q, narrowed(q), `again ${i + 1}/${again.length}`)), dc.fetchConcurrency);
+      // Empty both ways was a quiet hour, not a refusal: the next run tries the form again.
+      if (!returned.some((r) => r.keys.length && again.some((q) => narrowed(q) === r.sent))) delete mem.abroad_works;
     }
   }
   report.fresh = fresh.length;
@@ -341,8 +360,21 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
   // 5. leads: one per author, holding their newest qualifying post
   const byUrl = new Map(t.leads.map((l) => [normalizeUrl(l.linkedin_url), l]));
   const newPeople: LeadRec[] = [];
+  // Indian leads an earlier run put aside for the mix get their chance while they are fresh enough.
+  const inBatch = new Set(fresh.map((f) => f.rec));
+  const waited = t.posts.filter((p) => p.verdict === 'over_share' && !p.lead_id && !inBatch.has(p) &&
+    (dc.leadMaxAgeDays <= 0 || d.now().getTime() - Date.parse(p.posted_at) <= (dc.leadMaxAgeDays + 0.25) * 86_400_000));
+  for (const rec of waited) rec.verdict = rec.author_role === 'job_board_or_recruiter' ? 'job_board' : 'keep';
+  const candidates = [...fresh, ...waited.map((rec) => ({ post: postFromRec(rec), rec }))];
+  const isLead = (v: string) => v === 'keep' || (v === 'job_board' && dc.jobBoardLeads);
+  const mix = mixLeads(candidates.filter((c) => isLead(c.rec.verdict) && !byUrl.has(normalizeUrl(c.post.author.url))).map((c) => c.rec),
+    { home: dc.homeCountry, maxShare: dc.homeMaxShare, minLeads: dc.leadsMinPerRun });
+  for (const rec of mix.hold) rec.verdict = 'over_share';
+  if (mix.abroad + mix.unknown + mix.home) log(`country mix: ${mix.abroad} abroad, ${mix.home} ${dc.homeCountry}, ${mix.unknown} unknown${mix.waiting ? `; ${mix.waiting} more from ${dc.homeCountry} wait for the next run` : ''}`);
   const leadPost = new Map(t.posts.filter((p) => p.lead_id && p.verdict in KIND_RANK).map((p) => [p.post_url, p.verdict]));
-  for (const { post, rec } of fresh) {
+  for (const { post, rec } of candidates) {
+    // Still waiting from an earlier run: counted there.
+    if (rec.verdict === 'over_share' && !inBatch.has(rec)) continue;
     // Buyers' posts are leads; job board posts (owner, 3 Dec 2026) and in-house hires
     // (HIRING_LEADS=secondary, 14 Dec 2026) are secondary leads.
     if (rec.verdict === 'keep' || (rec.verdict === 'job_board' && dc.jobBoardLeads) || rec.verdict === 'hiring_lead') {
@@ -401,7 +433,8 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
   // 7. learn. Everything above is saved; a problem here never costs the run.
   if (mem && d.fetch !== false && returned.length) {
     try {
-      const verdictOf = new Map(fresh.map((f) => [dedupeKey(f.post), f.rec.verdict]));
+      const worth = (r: PostRec) => (r.verdict === 'keep' && isHomeLead(dc.homeCountry, r) ? 'home_lead' : r.verdict);
+      const verdictOf = new Map(fresh.map((f) => [dedupeKey(f.post), worth(f.rec)]));
       report.learned.push(...rememberRun(mem, returned.map((r) => ({
         sent: r.sent, returned: r.keys.length, full: r.full, verdicts: [...new Set(r.keys)].flatMap((k) => verdictOf.get(k) ?? []),
       })), d.now()));
@@ -409,12 +442,13 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
       if (narrow.posts >= 5) mem.narrowing_works = narrow.onTopic >= narrow.posts * 0.7;
       const words = [...new Set([...Object.values(d.spec.query_with_any ?? {}).flat(), 'ads', 'marketing', 'media', 'performance', 'paid'].map((w) => w.toLowerCase()))];
       report.learned.push(...learnNarrowing(mem, t.posts, words, new Set(ownWords.map(([q]) => q)), d.now()));
+      report.learned.push(...learnAbroad(mem, returned, dc.homeCountry, d.now()));
       await d.memory!.save();
       const room = Math.min(dc.learnPerDay, dc.learnMaxTrials - activeLearned(mem).filter((l) => l.state === 'trial').length);
       const due = !mem.suggested_at || d.now().getTime() - Date.parse(mem.suggested_at) >= 20 * 3_600_000;
       if (room > 0 && due) {
         const s = await suggestPhrases(d.llm, dc.plannerModel, mem, {
-          service: d.spec.service ?? phrases.join(', '), phrases: wantedQueries.map(phraseKey), posts: t.posts, history: queryHistory(t.posts, dc.noJobsFrom), max: room,
+          service: d.spec.service ?? phrases.join(', '), phrases: wantedQueries.map(phraseKey), posts: t.posts, history: queryHistory(t.posts, dc.noJobsFrom, dc.homeCountry), max: room, home: dc.homeCountry,
         }, d.now());
         spend('claude-learn', s.usd);
         report.learned.push(...s.news);
@@ -554,7 +588,7 @@ export function isJobFrom(countries: string[], kind: string, g: Pick<GateResult,
 export interface QueryHistory { posts: number; leads: number; days: number; value: number }
 
 /** Per search phrase: posts bought, leads made, and on how many different days it was searched. */
-export function queryHistory(posts: PostRec[], noJobsFrom: string[] = []): Map<string, QueryHistory> {
+export function queryHistory(posts: PostRec[], noJobsFrom: string[] = [], home = ''): Map<string, QueryHistory> {
   const out = new Map<string, QueryHistory & { dayset: Set<string> }>();
   for (const p of posts) {
     // A post nobody read says nothing about its phrase (119 of them on 14 Dec 2026).
@@ -562,7 +596,11 @@ export function queryHistory(posts: PostRec[], noJobsFrom: string[] = []): Map<s
     const h = out.get(p.query) ?? { posts: 0, leads: 0, days: 0, value: 0, dayset: new Set<string>() };
     h.posts++;
     // An in-house hire from a country whose jobs are no longer taken is no credit to its phrase.
-    if (p.lead_id && !(p.verdict === 'hiring_lead' && noJobsFrom.includes(p.country ?? ''))) { h.leads++; h.value += valueOf(p.verdict); }
+    // A lead put aside for the country mix was still found by its phrase.
+    if ((p.lead_id || p.verdict === 'over_share') && !(p.verdict === 'hiring_lead' && noJobsFrom.includes(p.country ?? ''))) {
+      h.leads++;
+      h.value += valueOf(home && p.verdict === 'keep' && isHomeLead(home, p) ? 'home_lead' : p.verdict);
+    }
     h.dayset.add(String(p.fetched_at).slice(0, 10));
     h.days = h.dayset.size;
     out.set(p.query, h);

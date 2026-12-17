@@ -128,6 +128,10 @@ export function loadConfig() {
       // No job postings from these countries, only freelance, project and agency work (owner, 15 Dec
       // 2026, about India: 15 of the 16 in-house hiring leads of that day's run were Indian jobs).
       noJobsFrom: (process.env.NO_JOBS_FROM ?? 'IN').split(',').map((s) => s.trim().toUpperCase()).filter((s) => s && s !== 'NONE'),
+      // The mix of a run's leads (mix.ts; owner, 16 Dec 2026: "40% India and 60% foreign, count above
+      // 10"): the home country's share at most, unless the run would end below LEADS_MIN_PER_RUN.
+      homeMaxShare: Math.min(1, Math.max(0, num('HOME_MAX_SHARE', 0.4))),
+      leadsMinPerRun: num('LEADS_MIN_PER_RUN', 11),
       okLanguages: (process.env.OK_LANGUAGES ?? 'en,hi').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
       jobBoardLeads: (process.env.JOB_BOARD_LEADS ?? 'on') !== 'off',
       // Buyer-intent points (discovery/intent.ts, 0-19): 12+ hot, 8-11 strong, 5-7 review.

@@ -134,16 +134,126 @@
     "looking for a google ads",
     "freelance google ads",
     "hiring a marketing agency",
-    "recommendations for a marketing agency"
+    "recommendations for a marketing agency",
+    "looking for someone who runs",
+    "looking for someone to run",
+    "looking for a fractional",
+    "fractional performance marketer",
+    "fractional paid media",
+    "freelance or fractional",
+    "fractional or agency",
+    "freelancer or agency",
+    "freelance paid media",
+    "freelance paid ads",
+    "freelance ppc",
+    "contract paid media",
+    "paid media contractor",
+    "looking for a paid social",
+    "looking for a paid ads",
+    "looking for a ppc",
+    "looking for an ads",
+    "looking for a new marketing agency",
+    "looking for a new agency",
+    "looking for an agency that",
+    "looking for an agency partner",
+    "seeking a marketing agency",
+    "seeking a digital marketing agency",
+    "seeking a media buyer",
+    "seeking a freelance",
+    "recommendations for a digital marketing agency",
+    "recommendations for a paid",
+    "recommendations for a freelance",
+    "recommendations for a media buyer",
+    "recommend a media buyer",
+    "recommend a freelance",
+    "marketing agency recommendations",
+    "know a good marketing agency",
+    "know a great media buyer",
+    "looking to hire a media buyer",
+    "looking to outsource our marketing",
+    "looking for a marketing company",
+    "looking for a lead generation agency"
   ],
   "query_with_any": {
-    "hiring a freelance": ["ads", "marketing"],
-    "looking for a freelance": ["ads", "marketing"],
-    "freelance marketer": ["ads", "media"],
-    "freelance digital marketer": ["ads", "performance"],
-    "hiring a digital marketer": ["ads", "paid"],
-    "hiring a social media marketer": ["ads", "paid"],
-    "we are looking for a performance": ["ads", "marketing"]
+    "hiring a freelance": [
+      "ads",
+      "marketing"
+    ],
+    "looking for a freelance": [
+      "ads",
+      "marketing"
+    ],
+    "freelance marketer": [
+      "ads",
+      "media"
+    ],
+    "freelance digital marketer": [
+      "ads",
+      "performance"
+    ],
+    "hiring a digital marketer": [
+      "ads",
+      "paid"
+    ],
+    "hiring a social media marketer": [
+      "ads",
+      "paid"
+    ],
+    "we are looking for a performance": [
+      "ads",
+      "marketing"
+    ],
+    "looking for someone who runs": [
+      "ads"
+    ],
+    "looking for someone to run": [
+      "ads"
+    ],
+    "looking for a fractional": [
+      "ads",
+      "marketing",
+      "media"
+    ],
+    "freelance or fractional": [
+      "ads",
+      "marketing",
+      "media"
+    ],
+    "freelancer or agency": [
+      "ads",
+      "marketing"
+    ],
+    "looking for a new agency": [
+      "ads",
+      "marketing"
+    ],
+    "looking for an agency that": [
+      "ads",
+      "marketing"
+    ],
+    "looking for an agency partner": [
+      "ads",
+      "marketing"
+    ],
+    "seeking a freelance": [
+      "ads",
+      "media"
+    ],
+    "recommendations for a paid": [
+      "ads",
+      "media",
+      "social"
+    ],
+    "recommendations for a freelance": [
+      "ads",
+      "marketing",
+      "media"
+    ],
+    "recommend a freelance": [
+      "ads",
+      "marketing",
+      "media"
+    ]
   },
   "query_max_posts": {
     "hiring a freelance": 25,
@@ -162,7 +272,45 @@
     "looking for a google ads": 15,
     "freelance google ads": 15,
     "hiring a marketing agency": 15,
-    "recommendations for a marketing agency": 15
+    "recommendations for a marketing agency": 15,
+    "looking for someone who runs": 15,
+    "looking for someone to run": 15,
+    "looking for a fractional": 15,
+    "fractional performance marketer": 15,
+    "fractional paid media": 15,
+    "freelance or fractional": 15,
+    "fractional or agency": 15,
+    "freelancer or agency": 15,
+    "freelance paid media": 15,
+    "freelance paid ads": 15,
+    "freelance ppc": 15,
+    "contract paid media": 15,
+    "paid media contractor": 15,
+    "looking for a paid social": 15,
+    "looking for a paid ads": 15,
+    "looking for a ppc": 15,
+    "looking for an ads": 15,
+    "looking for a new marketing agency": 15,
+    "looking for a new agency": 15,
+    "looking for an agency that": 15,
+    "looking for an agency partner": 15,
+    "seeking a marketing agency": 15,
+    "seeking a digital marketing agency": 15,
+    "seeking a media buyer": 15,
+    "seeking a freelance": 15,
+    "recommendations for a digital marketing agency": 15,
+    "recommendations for a paid": 15,
+    "recommendations for a freelance": 15,
+    "recommendations for a media buyer": 15,
+    "recommend a media buyer": 15,
+    "recommend a freelance": 15,
+    "marketing agency recommendations": 15,
+    "know a good marketing agency": 15,
+    "know a great media buyer": 15,
+    "looking to hire a media buyer": 15,
+    "looking to outsource our marketing": 15,
+    "looking for a marketing company": 15,
+    "looking for a lead generation agency": 15
   },
   "jobs": {
     "keywords": [
