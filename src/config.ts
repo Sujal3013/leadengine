@@ -130,7 +130,10 @@ export function loadConfig() {
       noJobsFrom: (process.env.NO_JOBS_FROM ?? 'IN').split(',').map((s) => s.trim().toUpperCase()).filter((s) => s && s !== 'NONE'),
       // The mix of a run's leads (mix.ts; owner, 16 Dec 2026: "40% India and 60% foreign, count above
       // 10"): the home country's share at most, unless the run would end below LEADS_MIN_PER_RUN.
-      homeMaxShare: Math.min(1, Math.max(0, num('HOME_MAX_SHARE', 0.4))),
+      // 0 = no leads from the home country at all (owner, 17 Dec 2026: "my manual lead generation team
+      // is already able to find India based leads"): its posts and jobs are dropped like an excluded
+      // country's, its leads are worth nothing to a phrase, and every search leaves out its words.
+      homeMaxShare: Math.min(1, Math.max(0, num('HOME_MAX_SHARE', 0))),
       leadsMinPerRun: num('LEADS_MIN_PER_RUN', 11),
       okLanguages: (process.env.OK_LANGUAGES ?? 'en,hi').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
       jobBoardLeads: (process.env.JOB_BOARD_LEADS ?? 'on') !== 'off',

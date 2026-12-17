@@ -26,7 +26,7 @@ import { activityId, authorPage, dedupeKey, normUrl, type FetchIndexPosts, type 
 import { classify, type GateResult } from './gate.ts';
 import { prefilter, score } from './intent.ts';
 import { AiUnavailableError, type Llm } from './llm.ts';
-import { abroadQuery, activeLearned, answeredByShorter, deeper, learnAbroad, learnNarrowing, promise, recordOf, rememberRun, suggestPhrases, UNREAD, valueOf, weighHome, type MemoryFile } from './memory.ts';
+import { abroadQuery, activeLearned, answeredByShorter, deeper, forgetHome, learnAbroad, learnNarrowing, promise, recordKey, recordOf, rememberRun, suggestPhrases, UNREAD, valueOf, weighHome, type MemoryFile } from './memory.ts';
 import { countryCodes, mentionedTarget, resolve, structuredSignals, targetPlaces, type Place } from './location.ts';
 import { askKey, isHomeLead, mixLeads } from './mix.ts';
 import { isPlaceBound, keywordSetsOf, makePlan, type Plan } from './planner.ts';
@@ -111,7 +111,9 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
   const dayStart = new Date(d.now());
   dayStart.setUTCHours(0, 0, 0, 0);
   const dayLeft = d.cfg.dailySpendCapUsd - t.spend.filter((s) => Date.parse(s.at) >= dayStart.getTime()).reduce((a, s) => a + s.usd, 0);
-  const history = queryHistory(t.posts, dc.noJobsFrom, dc.homeCountry);
+  // HOME_MAX_SHARE=0 (owner, 17 Dec 2026): no lead from India at all; the team finds those by hand.
+  const homeOff = dc.homeMaxShare <= 0;
+  const history = queryHistory(t.posts, dc.noJobsFrom, dc.homeCountry, homeOff);
   // The input's own cap for a phrase (query_max_posts) wins when lower. Owner's option C, 14 Dec
   // 2026: "looking for a freelance" and "hiring a freelance" filled their 50 posts with developers
   // and designers (81 of 95 off topic, 2 leads, on 13 Dec). Since 15 Dec they
@@ -126,18 +128,22 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
   const ownWords = Object.entries(d.spec.query_with_any ?? {}).map(([q, w]): [string, string[]] => [phraseKey(q), w]);
   const wordsOf = new Map([...Object.entries(mem?.narrowed ?? {}).map(([q, n]): [string, string[]] => [q, n.words]), ...ownWords]);
   if (mem) weighHome(mem, history);
+  if (mem && homeOff) forgetHome(mem, homeYield(t.posts, dc.homeCountry));
   const narrowed = (q: string) => withAny(q, wordsOf.get(phraseKey(q)));
-  // A phrase that fills up with posts from India is searched without India words (memory.ts).
-  const sentAs = (q: string) => abroadQuery(narrowed(q), mem, dc.homeCountry);
+  // A phrase that fills up with posts from India is searched without India words (memory.ts); with
+  // HOME_MAX_SHARE=0 every phrase is. Each such post was bought and then dropped: 993 of the 2,983
+  // posts of 31 Oct - 13 Dec were from India, and the five words are in about 29% of them.
+  const firstPhrase = phraseKey(searchQueries(d.spec, plan, dc.hiringLeads)[0] ?? '');
+  const sentAs = (q: string) => abroadQuery(narrowed(q), mem, dc.homeCountry, homeOff, firstPhrase);
   const postsFor = (q: string) => {
     const base = Math.min(isPlaceBound(q) ? dc.maxPostsPerQuery : dc.globalMaxPostsPerQuery, capOf.get(phraseKey(q)) ?? Infinity);
     // The history of the search as it is sent: a phrase narrowed today starts with a clean record.
-    const sent = sentAs(q), h = history.get(sent), known = recordOf(sent, history, mem);
+    const sent = sentAs(q), h = history.get(recordKey(sent)), known = recordOf(sent, history, mem);
     // With the memory, a lead counts for every phrase that found it, not only for the first.
     if (dc.queryYield && h && isProvenDry({ ...h, leads: known.leads })) return Math.min(base, dc.queryYieldMinPosts);
     if (trials.has(phraseKey(q))) return Math.min(base, dc.learnTrialPosts);
     // The owner's own cap for a phrase (query_max_posts) is never raised.
-    return capOf.has(phraseKey(q)) ? base : deeper(base, known, mem?.searches[sent]);
+    return capOf.has(phraseKey(q)) ? base : deeper(base, known, mem?.searches[recordKey(sent)]);
   };
   // The memory adds its learned phrases and puts the most promising searches first, so whatever
   // limit cuts a run short (daily or run budget, Apify's month) cuts the weakest ones.
@@ -381,7 +387,10 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
   const mix = mixLeads(candidates.filter((c) => isLead(c.rec.verdict) && !byUrl.has(normalizeUrl(c.post.author.url))).map((c) => c.rec),
     { home: dc.homeCountry, maxShare: dc.homeMaxShare, minLeads: dc.leadsMinPerRun });
   for (const rec of mix.hold) rec.verdict = 'over_share';
-  if (mix.abroad + mix.unknown + mix.home) log(`country mix: ${mix.abroad} abroad, ${mix.home} ${dc.homeCountry}, ${mix.unknown} unknown${mix.waiting ? `; ${mix.waiting} more from ${dc.homeCountry} wait for the next run` : ''}`);
+  // The profile said elsewhere, but the post shows the business is in India (city, ₹, +91, LPA).
+  for (const rec of mix.drop) Object.assign(rec, { verdict: 'excluded_location', reason: `the post shows the business is in ${dc.homeCountry}: ${HOME_OFF}` });
+  const dropped = new Set([...mix.drop].map((r) => r.author_url.toLowerCase())).size;
+  if (mix.abroad + mix.unknown + mix.home + dropped) log(`country mix: ${mix.abroad} abroad, ${mix.home} ${dc.homeCountry}, ${mix.unknown} unknown${mix.waiting ? `; ${mix.waiting} more from ${dc.homeCountry} wait for the next run` : ''}${dropped ? `; ${dropped} dropped, their post shows ${dc.homeCountry}` : ''}`);
   const leadPost = new Map(t.posts.filter((p) => p.lead_id && p.verdict in KIND_RANK).map((p) => [p.post_url, p.verdict]));
   for (const { post, rec } of candidates) {
     // Still waiting from an earlier run: counted there.
@@ -459,7 +468,7 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
       const due = !mem.suggested_at || d.now().getTime() - Date.parse(mem.suggested_at) >= 20 * 3_600_000;
       if (room > 0 && due) {
         const s = await suggestPhrases(d.llm, dc.plannerModel, mem, {
-          service: d.spec.service ?? phrases.join(', '), phrases: wantedQueries.map(phraseKey), posts: t.posts, history: queryHistory(t.posts, dc.noJobsFrom, dc.homeCountry), max: room, home: dc.homeCountry,
+          service: d.spec.service ?? phrases.join(', '), phrases: wantedQueries.map(phraseKey), posts: t.posts, history: queryHistory(t.posts, dc.noJobsFrom, dc.homeCountry, homeOff), max: room, home: dc.homeCountry, homeOff,
         }, d.now());
         spend('claude-learn', s.usd);
         report.learned.push(...s.news);
@@ -492,10 +501,10 @@ async function judge(d: DiscoverDeps, plan: Plan, phrases: string[], places: Pla
   const mention = mentionedTarget(post.text, places);
 
   // exclude_locations: an author clearly in an excluded country is dropped before the AI call.
-  const excluded = countryCodes(d.spec.exclude_locations ?? []);
+  const excluded = excludedOf(d);
   if (pre.country && excluded.includes(pre.country) && pre.confidence >= 0.8) {
     setLoc(pre);
-    return void Object.assign(rec, { verdict: 'excluded_location', reason: `based in ${pre.country}, an excluded country` });
+    return void Object.assign(rec, { verdict: 'excluded_location', reason: excludedWhy(d, pre.country) });
   }
 
   // The author is clearly elsewhere and the post names no target place: no AI call needed.
@@ -596,25 +605,55 @@ export function isJobFrom(countries: string[], kind: string, g: Pick<GateResult,
   return where.some((c) => countries.includes(c!)) || (!where.length && countries.includes('IN') && INDIA_WORDS.test(text));
 }
 
+/** Said where a lead from the home country is dropped (HOME_MAX_SHARE=0). */
+const HOME_OFF = 'the team finds those leads by hand (HOME_MAX_SHARE=0)';
+
+/** exclude_locations, and the home country when no lead from there is wanted (HOME_MAX_SHARE=0). */
+// Not written into the input file: exclude_locations is part of the workbook's signature, and a new
+// signature starts a new workbook, without the posts already bought or the search memory.
+const excludedOf = (d: DiscoverDeps) => {
+  const dc = d.cfg.discovery, list = countryCodes(d.spec.exclude_locations ?? []);
+  return dc.homeMaxShare <= 0 && !list.includes(dc.homeCountry) ? [...list, dc.homeCountry] : list;
+};
+const excludedWhy = (d: DiscoverDeps, country: string) =>
+  country === d.cfg.discovery.homeCountry && d.cfg.discovery.homeMaxShare <= 0 && !countryCodes(d.spec.exclude_locations ?? []).includes(country)
+    ? `based in ${country}: ${HOME_OFF}` : `based in ${country}, an excluded country`;
+
+/** Per record: the leads from the home country in it, as the stored posts show them (for forgetHome). */
+export function homeYield(posts: PostRec[], home: string): Map<string, { leads: number; value: number }> {
+  const out = new Map<string, { leads: number; value: number }>();
+  for (const p of posts) {
+    if (!(p.lead_id || p.verdict === 'over_share') || !isHomeLead(home, p)) continue;
+    const h = out.get(recordKey(p.query)) ?? { leads: 0, value: 0 };
+    h.leads++;
+    h.value += valueOf(p.verdict === 'keep' ? 'home_lead' : p.verdict);
+    out.set(recordKey(p.query), h);
+  }
+  return out;
+}
+
 export interface QueryHistory { posts: number; leads: number; days: number; value: number }
 
 /** Per search phrase: posts bought, leads made, and on how many different days it was searched. */
-export function queryHistory(posts: PostRec[], noJobsFrom: string[] = [], home = ''): Map<string, QueryHistory> {
+export function queryHistory(posts: PostRec[], noJobsFrom: string[] = [], home = '', homeOff = false): Map<string, QueryHistory> {
   const out = new Map<string, QueryHistory & { dayset: Set<string> }>();
   for (const p of posts) {
     // A post nobody read says nothing about its phrase (119 of them on 14 Dec 2026).
     if (UNREAD.has(p.verdict)) continue;
-    const h = out.get(p.query) ?? { posts: 0, leads: 0, days: 0, value: 0, dayset: new Set<string>() };
+    // A search with and without the home words is one record (memory.ts recordKey).
+    const key = recordKey(p.query);
+    const h = out.get(key) ?? { posts: 0, leads: 0, days: 0, value: 0, dayset: new Set<string>() };
     h.posts++;
-    // An in-house hire from a country whose jobs are no longer taken is no credit to its phrase.
+    // An in-house hire from a country whose jobs are no longer taken is no credit to its phrase,
+    // nor, with HOME_MAX_SHARE=0, any lead from the home country.
     // A lead put aside for the country mix was still found by its phrase.
-    if ((p.lead_id || p.verdict === 'over_share') && !(p.verdict === 'hiring_lead' && noJobsFrom.includes(p.country ?? ''))) {
+    if ((p.lead_id || p.verdict === 'over_share') && !(p.verdict === 'hiring_lead' && noJobsFrom.includes(p.country ?? '')) && !(homeOff && home && isHomeLead(home, p))) {
       h.leads++;
       h.value += valueOf(home && p.verdict === 'keep' && isHomeLead(home, p) ? 'home_lead' : p.verdict);
     }
     h.dayset.add(String(p.fetched_at).slice(0, 10));
     h.days = h.dayset.size;
-    out.set(p.query, h);
+    out.set(key, h);
   }
   return out;
 }
@@ -701,13 +740,16 @@ export function contentVerdict(dc: Config['discovery'], g: GateResult): string |
 function asHiringLead(dc: Config['discovery'], g: GateResult, v: string | null): string | null {
   if (v !== 'permanent_job' && v !== 'hiring_off') return v;
   if (g.author_role === 'job_board_or_recruiter') return v;
-  if (mustBeLocal(g) && (g.required_country ?? '').trim().toUpperCase() !== dc.homeCountry) return 'local_only';
+  if (mustBeLocal(g) && (g.required_country ?? '').trim().toUpperCase() !== servedHome(dc)) return 'local_only';
   if (otherLanguage(g.languages_required, dc.okLanguages)) return 'language_required';
   if (g.other_platform_only) return 'other_platform';
   if (g.author_role === 'seller' || g.self_promo || g.lead_type === 'seller') return 'self_promo';
   if (g.author_role === 'job_seeker') return 'not_buyer';
   return 'hiring_lead';
 }
+
+/** The country whose local asks the team serves: its own, unless no lead from there is wanted. */
+const servedHome = (dc: Config['discovery']) => (dc.homeMaxShare > 0 ? dc.homeCountry : '');
 
 function baseVerdict(dc: Config['discovery'], g: GateResult): string | null {
   const s = score(g.checks, g.lead_type);
@@ -730,8 +772,8 @@ function baseVerdict(dc: Config['discovery'], g: GateResult): string | null {
     : !dc.hiringLeads && g.author_role === 'job_board_or_recruiter' && !FREELANCE.has(g.hire_type) ? 'permanent_job'
     // The team works remotely from India, in English and Hindi (owner, 3 Dec 2026): "an agency
     // BASED IN CAIRO", on-site roles and "Arabic-speaking" asks cannot be served.
-    // A provider required in the team's own country (India) can be served.
-    : mustBeLocal(g) && (g.required_country ?? '').trim().toUpperCase() !== dc.homeCountry ? 'local_only'
+    // A provider required in the team's own country (India) can be served, while leads from there are wanted.
+    : mustBeLocal(g) && (g.required_country ?? '').trim().toUpperCase() !== servedHome(dc) ? 'local_only'
     : otherLanguage(g.languages_required, dc.okLanguages) ? 'language_required'
     // Recruiters and job pages: secondary leads (a company needs the work), still checked for
     // location below; a plain drop when JOB_BOARD_LEADS=off.
@@ -766,7 +808,7 @@ function place(d: DiscoverDeps, plan: Plan, places: Place[], post: Post, rec: Po
   const dc = d.cfg.discovery;
   const signals = structuredSignals(post);
   const mention = mentionedTarget(post.text, places);
-  const excluded = countryCodes(d.spec.exclude_locations ?? []);
+  const excluded = excludedOf(d);
   const author = resolve(g.author_country ? [...signals, { country: g.author_country, weight: 0.5, source: 'post_text' }] : signals, plan.targets);
   const authorHere = author.match === true && author.confidence >= dc.minLocationConfidence;
   const postCountry = g.post_country && plan.targets.some((x) => x.country === g.post_country) ? g.post_country : null;

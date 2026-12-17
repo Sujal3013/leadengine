@@ -316,11 +316,11 @@ test('the posts window: known actor windows pass as they are; any number of hour
   assert.deepEqual(postedWindow('48h', now), { postedLimitDate: '2026-12-10T12:00:00.000Z' });
 });
 
-test('India is a target now, and a provider required in India can be served (the team is there)', async () => {
+test('India as a target (HOME_MAX_SHARE above 0): a provider required in India can be served (the team is there)', async () => {
   const store = new PlanStore();
   const india = { ...spec, exclude_locations: ['Pakistan', 'Bangladesh', 'Sri Lanka'] };
   await discover({
-    store, spec: india, cfg: cfg({ profileFetch: 'with_post', homeCountry: 'IN' }), llm: new GateLlm(), now: () => new Date(),
+    store, spec: india, cfg: cfg({ profileFetch: 'with_post', homeCountry: 'IN', homeMaxShare: 0.4 }), llm: new GateLlm(), now: () => new Date(),
     fetchPosts: fetcher([
       shortPost('1', 'Delhi Brand', 'Looking for a media buyer agency based in Gurgaon for our D2C brand'),
       shortPost('2', 'Cairo Brand', 'Looking for a marketing agency BASED IN CAIRO for our Meta ads'),
@@ -329,6 +329,23 @@ test('India is a target now, and a provider required in India can be served (the
   const t = await store.load();
   const v = (id: string) => t.posts.find((p) => p.post_id === id)!.verdict;
   assert.deepEqual([v('1'), v('2')], ['keep', 'local_only']);
+});
+
+test('HOME_MAX_SHARE=0 (17 Dec 2026): no lead from India, though the input file does not list it', async () => {
+  const store = new PlanStore();
+  const india = { ...spec, exclude_locations: ['Pakistan', 'Bangladesh', 'Sri Lanka'] };
+  await discover({
+    store, spec: india, cfg: cfg({ profileFetch: 'with_post', homeCountry: 'IN', homeMaxShare: 0 }), llm: new GateLlm(), now: () => new Date(),
+    fetchPosts: fetcher([
+      shortPost('1', 'Delhi Brand', 'Looking for a media buyer agency based in Gurgaon for our D2C brand'),
+      shortPost('2', 'Cairo Brand', 'Looking for a marketing agency BASED IN CAIRO for our Meta ads'),
+    ]),
+  });
+  const t = await store.load();
+  const v = (id: string) => t.posts.find((p) => p.post_id === id)!.verdict;
+  assert.equal(v('2'), 'local_only');
+  assert.notEqual(v('1'), 'keep', 'an ask for a provider in India is no longer served');
+  assert.equal(t.leads.length, 0);
 });
 
 test('a company author given as ".../company/x/posts" is looked up and matched as ".../company/x"', async () => {

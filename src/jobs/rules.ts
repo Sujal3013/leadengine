@@ -111,7 +111,9 @@ export function jobVerdict(g: JobRead, excluded: string[], okLanguages: string[]
     : g.employment_contract && g.engagement === 'contract' ? 'employee_contract'
     : g.primary_role !== 'media_buying' && g.primary_role !== 'mixed_marketing' ? 'off_topic'
     : g.paid_ads_share !== 'main' && g.paid_ads_share !== 'part' ? 'off_topic'
-    : cc && excluded.includes(cc) ? 'excluded_location'
+    // The work is in an excluded country even when the company is not: LinkedIn's own place for the
+    // job (run.ts) or the place the AI read. Kept until 17 Dec 2026, when India joined the list.
+    : [cc, g.required_country?.trim().toUpperCase()].some((c) => c && excluded.includes(c)) ? 'excluded_location'
     : 'keep';
 }
 

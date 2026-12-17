@@ -86,13 +86,14 @@ export function summarize(report: Any, m: RunMeta): Summary {
   postLeads.forEach((l, i) => lines.push(`  ${i + 1}. ${leadKind(l)} | ${l.tier || '-'} | ${l.country || '?'} | wants ${l.looking_for || '?'} | intent ${l.intent ?? '-'} | ${l.age_days ?? '?'} d old | email ${l.email ? 'yes' : 'no'}, phone ${l.phone ? 'yes' : 'no'}`));
   jobLeads.forEach((l, i) => lines.push(`  J${i + 1}. job | ${l.fit || '-'} | ${l.country || '?'} | ${l.company_type || '?'} | ${l.engagement || '?'}${l.remote ? ' | remote' : ''} | email ${l.email ? 'yes' : 'no'}`));
   md.push(`### Leads: ${postLeads.length + jobLeads.length} new`, '');
-  // The owner's target (16 Dec 2026): at most 40% of the leads from India.
+  // The owner's target: at most 40% of the leads from India (16 Dec 2026), none since 17 Dec.
   const allLeads = [...postLeads, ...jobLeads];
   if (allLeads.length) {
     const india = allLeads.filter((l) => l.country === 'IN').length, unknown = allLeads.filter((l) => !l.country).length;
     const pct = (n: number) => `${Math.round((n / allLeads.length) * 100)}%`;
     const waiting = sum(posts.map((p) => p.verdicts?.over_share));
-    const mix = `India ${india} (${pct(india)}), abroad ${allLeads.length - india - unknown} (${pct(allLeads.length - india - unknown)})${unknown ? `, country unknown ${unknown}` : ''}${waiting ? ` | ${waiting} more from India wait for the next run` : ''}`;
+    // Since 17 Dec 2026 (HOME_MAX_SHARE=0) no lead is from India: then India is not named at all.
+    const mix = `${india ? `India ${india} (${pct(india)}), ` : ''}abroad ${allLeads.length - india - unknown} (${pct(allLeads.length - india - unknown)})${unknown ? `, country unknown ${unknown}` : ''}${waiting ? ` | ${waiting} more from India wait for the next run` : ''}`;
     lines.push(`Countries   ${mix}`);
     md.push(`**Countries:** ${mix}`, '');
   }

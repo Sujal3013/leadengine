@@ -608,7 +608,7 @@ page, or if the lookup fails, the qualifying post is used. `LAST_POST_LOOKUP=off
 | `LEARN`, `LEARN_TRIAL_POSTS`, `LEARN_MAX_TRIALS`, `LEARN_PER_DAY` | on, 10, 8, 3 | the search learns from its runs, see below |
 | `LEAD_MAX_AGE_DAYS` | 1 | a post older than this (plus 6 hours of grace) is `too_old` (no AI call); a lead older than this leaves the Leads tab for "Older Leads" (nothing is deleted). 0 = no limit |
 | `NO_JOBS_FROM` | `IN` | countries whose job postings are never leads, in posts and in LinkedIn Jobs (owner, 15 Dec 2026). `none` switches it off |
-| `HOME_MAX_SHARE`, `LEADS_MIN_PER_RUN` | 0.4, 11 | the country mix of a run's post leads (owner, 16 Dec 2026): India (`HOME_COUNTRY`) fills at most this share, unless the run would end below the minimum count. `HOME_MAX_SHARE=1` switches it off |
+| `HOME_MAX_SHARE`, `LEADS_MIN_PER_RUN` | 0, 11 | leads from India (`HOME_COUNTRY`). `0` (owner, 17 Dec 2026, the team finds Indian leads by hand): none at all. Posts and jobs from India are `excluded_location`, also when only the post shows the business is there; every phrase is searched without the India words; Indian leads no longer count for a phrase. Above 0 (16-17 Dec: 0.4): India fills at most this share of a run's post leads, unless the run would end below `LEADS_MIN_PER_RUN`; the rest wait (`over_share`). `1` = no limit |
 | `OK_LANGUAGES` | `en,hi` | languages a post or job may require; another required language is `language_required`. A post that needs the provider in a given place is `local_only` |
 | `GAMBLING_MIXED` | drop | gambling or illegal work is always `restricted_business`; `keep` lets through agencies that only list gambling among many client sectors |
 | `JOB_BOARD_LEADS` | on | a recruiter's or jobs page's post that passes the checks (not from an excluded country, not a big company's salaried hire) is a secondary lead: verdict `job_board`, Priority "2 - Job board", own sheet tab "Job Board Leads" |
@@ -625,9 +625,12 @@ page, or if the lookup fails, the qualifying post is used. `LAST_POST_LOOKUP=off
 - broad phrases get topic words (as `query_with_any`) when the stored posts show that no lead would be lost,
   and only after a narrowed search has worked on LinkedIn.
 
-- a lead from India counts half, so the money moves to the phrases that buyers abroad use;
-- a phrase that fills its cap with posts from India is searched with `NOT ("India" OR "Mumbai" ...)`. One phrase
-  tries it first; if LinkedIn refuses or ignores it, the form is dropped by itself (since 16 Dec 2026).
+- a lead from India counts half, so the money moves to the phrases that buyers abroad use; with `HOME_MAX_SHARE=0`
+  (17 Dec 2026) it counts nothing, and the Indian leads already in the memory are taken out of it once;
+- a phrase that fills its cap with posts from India is searched with `NOT ("India" OR "Mumbai" ...)`; with
+  `HOME_MAX_SHARE=0` every phrase is. One phrase tries it first; if LinkedIn refuses or ignores it, the form is
+  dropped by itself (since 16 Dec 2026). A phrase keeps one record with or without the NOT part;
+- with `HOME_MAX_SHARE=0` the daily new phrases are all asked for in the wording of buyers abroad.
 
 What changed is in the log (`learned: ...`) and on the GitHub run page ("What the search learned").
 `LEARN=off` switches all of it off; deleting the memory file makes it start again.

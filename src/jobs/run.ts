@@ -35,7 +35,11 @@ const spec: InputSpec = await readFile(INPUT, 'utf8').then(JSON.parse).catch(() 
 // 3 Dec, 7 of the 47 leads, none of them "Strong", and nothing at all from 12 Dec on.
 const GEOS: Record<string, string> = spec.jobs?.markets ?? { Worldwide: '92000000', USA: '103644278', UK: '101165590', Canada: '101174742', UAE: '104305776', Australia: '101452733', 'Saudi Arabia': '100459316' };
 const KEYWORDS = spec.jobs?.keywords ?? ['meta ads', 'facebook ads', 'media buyer', 'paid social', 'performance marketing', 'paid media', 'freelance media buyer', 'meta ads specialist'];
-const EXCLUDED = countryCodes(spec.exclude_locations ?? ['India', 'Pakistan', 'Bangladesh', 'Sri Lanka']);
+// HOME_MAX_SHARE=0 (owner, 17 Dec 2026): no lead from India, whose leads the team finds by hand. Added
+// here and not in the input file, where exclude_locations is part of the workbook's signature.
+const HOME = loadConfig().discovery.homeCountry, HOME_OFF = loadConfig().discovery.homeMaxShare <= 0;
+const LISTED = countryCodes(spec.exclude_locations ?? ['India', 'Pakistan', 'Bangladesh', 'Sri Lanka']);
+const EXCLUDED = HOME_OFF && !LISTED.includes(HOME) ? [...LISTED, HOME] : LISTED;
 const PER_KEYWORD = spec.jobs?.per_keyword ?? 100;
 const OK_LANGUAGES = loadConfig().discovery.okLanguages;
 const ALLOW_MIXED_GAMBLING = loadConfig().discovery.allowMixedGambling;
@@ -165,7 +169,7 @@ async function judge(j: any): Promise<void> {
   // LinkedIn states the job's place even when the text does not.
   if (/\bindia\b/i.test(String(j.location ?? ''))) g.required_country ??= 'IN';
   const cc = g.company_country?.trim().toUpperCase() ?? null;
-  let verdict = jobVerdict(g, EXCLUDED, OK_LANGUAGES, ALLOW_MIXED_GAMBLING, DROP_HIGH_RISK, loadConfig().discovery.homeCountry, loadConfig().discovery.noJobsFrom);
+  let verdict = jobVerdict(g, EXCLUDED, OK_LANGUAGES, ALLOW_MIXED_GAMBLING, DROP_HIGH_RISK, HOME_OFF ? '' : HOME, loadConfig().discovery.noJobsFrom);
   // Checked and claimed with no await in between, so two parallel judges cannot both keep one company.
   const keys = companyKeys(j);
   const sameAs = verdict === 'keep' ? keys.map((k) => keptBy.get(k)).find((x) => x && x !== id) : undefined;

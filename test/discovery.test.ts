@@ -508,7 +508,7 @@ test('Claude unavailable mid-run: bought posts wait as needs_ai, the run fails, 
   assert.equal(t.leads.length, 2);
 });
 
-test('NO_JOBS_FROM=IN: from India only freelance and agency asks are leads; in-house hires elsewhere stay secondary leads', async () => {
+test('NO_JOBS_FROM=IN (with Indian leads wanted): from India only freelance and agency asks are leads; in-house hires elsewhere stay secondary leads', async () => {
   const at = '2026-12-15T10:00:00.000Z';
   const hire = 'We are hiring a full-time paid media specialist to run our Meta ads';
   const posts = [
@@ -519,7 +519,7 @@ test('NO_JOBS_FROM=IN: from India only freelance and agency asks are leads; in-h
   for (const [noJobsFrom, india, leads] of [[['IN'], 'no_jobs_country', 2], [[], 'hiring_lead', 3]] as const) {
     const store = new PlanStore();
     store.plan = { queries: ['need a media buyer'], terms: [], negatives: [], roles: [], pains: [], targets: [], made_at: at } as any; // anywhere
-    await discover({ store, spec: { ...spec, locations: [] }, cfg: cfg({ hiringLeads: false, hiringSecondary: true, noJobsFrom: [...noJobsFrom] }), llm: new FakeLlm(), fetchPosts: fetcher(posts), now: () => new Date(at) });
+    await discover({ store, spec: { ...spec, locations: [] }, cfg: cfg({ hiringLeads: false, hiringSecondary: true, noJobsFrom: [...noJobsFrom], homeMaxShare: 1 }), llm: new FakeLlm(), fetchPosts: fetcher(posts), now: () => new Date(at) });
     const t = await store.load();
     const v = (id: string) => t.posts.find((p) => p.post_id === id)!.verdict;
     assert.equal(v('70'), india);

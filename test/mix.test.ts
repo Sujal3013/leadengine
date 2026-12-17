@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { loadConfig, type Config } from '../src/config.ts';
 import type { Post } from '../src/discovery/apify.ts';
-import { discover, queryHistory, type PlanHolder } from '../src/discovery/discover.ts';
+import { discover, homeYield, queryHistory, type PlanHolder } from '../src/discovery/discover.ts';
 import type { JsonRequest, Llm } from '../src/discovery/llm.ts';
-import { abroadQuery, emptyMemory, learnAbroad, weighHome, type SearchMemory } from '../src/discovery/memory.ts';
+import { abroadQuery, answeredByShorter, emptyMemory, forgetHome, learnAbroad, recordKey, weighHome, type SearchMemory } from '../src/discovery/memory.ts';
 import { askKey, isHomeLead, mixLeads } from '../src/discovery/mix.ts';
 import type { Plan } from '../src/discovery/planner.ts';
 import { MemoryStore, type PostRec } from '../src/storage/store.ts';
@@ -133,4 +133,68 @@ test('the same request posted by the person and the company page is one lead; sh
   assert.equal(first.kept, 3);
   assert.equal(first.verdicts.same_ask, 1);
   assert.equal((await go([post(5, 'US', '"a"', ask)])).verdicts.same_ask, 1, 'also when the first one became a lead in an earlier run');
+});
+
+// ------------------------------------------------------------------ no leads from India (17 Dec 2026)
+
+const NOT_IN = ' NOT ("India" OR "Mumbai" OR "Delhi" OR "Noida" OR "Bengaluru")';
+
+test('HOME_MAX_SHARE=0: no Indian lead, not even to reach the count; nothing waits for the next run', () => {
+  const m = mixLeads([...many(2, 'US', 0), ...many(5, 'IN', 100), rec(50, 'CA', { text: 'Need a media buyer for our Noida office' })], { ...rules, maxShare: 0 });
+  assert.deepEqual([m.abroad, m.unknown, m.home, m.waiting, m.hold.size, m.drop.size], [2, 0, 0, 0, 0, 6]);
+});
+
+test('HOME_MAX_SHARE=0: every phrase leaves out the India words, one phrase first while LinkedIn is unproven', () => {
+  const mem = emptyMemory();
+  assert.equal(abroadQuery('"a"', mem, 'IN', true, 'b'), '"a"', 'not the trial phrase');
+  assert.equal(abroadQuery('"b"', mem, 'IN', true, 'b'), `"b"${NOT_IN}`);
+  assert.equal(abroadQuery('"a"', mem, 'IN', false, 'b'), '"a"', 'with India wanted, only the phrases the memory names');
+  mem.abroad_works = true;
+  assert.equal(abroadQuery('"a" AND ("ads")', mem, 'IN', true), `"a" AND ("ads")${NOT_IN}`);
+  mem.abroad_works = false;
+  assert.equal(abroadQuery('"a"', mem, 'IN', true), '"a"', 'LinkedIn ignored them: searched as written');
+  assert.equal(abroadQuery('"a"', undefined, 'IN', true), '"a"', 'LEARN=off');
+});
+
+test('a search with and without the India words is one record; the Indian leads are taken out of it once', () => {
+  assert.equal(recordKey(`"a" AND ("ads")${NOT_IN}`), '"a" AND ("ads")');
+  const at = now.toISOString();
+  const posts = [
+    rec(1, 'IN', { query: '"a"', lead_id: 1, fetched_at: at }), rec(2, 'US', { query: `"a"${NOT_IN}`, lead_id: 2, fetched_at: at }),
+    rec(3, 'CA', { query: '"a"', lead_id: 3, fetched_at: at, text: 'Ads for our shop in Pune' }), rec(4, 'US', { query: '"b"', verdict: 'off_topic', fetched_at: at }),
+  ];
+  const h = queryHistory(posts, [], 'IN', true);
+  assert.deepEqual([h.get('"a"')!.posts, h.get('"a"')!.leads, h.get('"a"')!.value], [3, 1, 1], 'only the US lead counts');
+  const mem = emptyMemory();
+  const l = (posts: number, leads: number, value: number, last_at: string) => ({ runs: 1, empty: 0, posts, leads, value, full: last_at > '2', last_at });
+  mem.searches = { '"a"': l(10, 3, 1.5, '1'), [`"a"${NOT_IN}`]: l(4, 1, 1, '3'), '"b"': l(5, 0, 0, '1') };
+  forgetHome(mem, homeYield(posts, 'IN'));
+  forgetHome(mem, homeYield(posts, 'IN'));
+  assert.deepEqual(Object.keys(mem.searches), ['"a"', '"b"']);
+  assert.deepEqual([mem.searches['"a"'].runs, mem.searches['"a"'].posts, mem.searches['"a"'].leads, mem.searches['"a"'].value, mem.searches['"a"'].full], [2, 14, 2, 1.5, true], 'the two Indian leads (0.5 each) are out, once');
+});
+
+test('a shorter search without the India words answers a longer one only if that one leaves them out too', () => {
+  const mem = emptyMemory();
+  mem.searches['"need a"'] = { runs: 1, empty: 0, posts: 3, leads: 0, value: 0, full: false, last_at: '' };
+  const qs = ['"need a"', '"need a media buyer"'];
+  assert.deepEqual([...answeredByShorter(qs, mem, (q) => `${q}${NOT_IN}`, () => undefined)], ['"need a media buyer"']);
+  assert.deepEqual([...answeredByShorter(qs, mem, (q) => (q === '"need a"' ? `${q}${NOT_IN}` : q), () => undefined)], []);
+});
+
+test('HOME_MAX_SHARE=0, a whole run: Indian authors and Indian businesses are dropped, the rest become leads', async () => {
+  const store = new PlanStore(), lines: string[] = [];
+  const mem: SearchMemory = { ...emptyMemory(), abroad_works: true };
+  const asked: string[] = [];
+  const r = await discover({
+    store, spec: { service: 'Meta ads', queries: ['a', 'b'] }, cfg: cfg({ homeMaxShare: 0 }), llm, now: () => now, log: (m) => lines.push(m), memory: { data: mem, save: async () => {} },
+    fetchPosts: async (q) => { asked.push(q); return q.startsWith('"a"') ? [post(1, 'US', q), post(2, 'IN', q), post(3, 'CA', q, 'Need help with our ads for our Noida store')] : []; },
+  });
+  assert.deepEqual(asked, [`"a"${NOT_IN}`, `"b"${NOT_IN}`]);
+  assert.equal(r.kept, 1);
+  const t = await store.load();
+  assert.deepEqual(t.posts.map((p) => p.verdict).sort(), ['excluded_location', 'excluded_location', 'keep']);
+  assert.match(t.posts.find((p) => p.post_id === '3')!.reason ?? '', /business is in IN: the team finds those leads by hand/);
+  assert.ok(lines.some((l) => l.endsWith('1 dropped, their post shows IN')));
+  assert.deepEqual(Object.keys(mem.searches).sort(), ['"a"', '"b"'], 'kept under the phrase, without the NOT part');
 });

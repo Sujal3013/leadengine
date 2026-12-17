@@ -76,10 +76,11 @@ monthly cap was exceeded on 3 Nov 2026 ($20.28 of $19) and runs fail until it is
 - **Don't commit/push unless asked.** Git repo with a GitHub remote (first commit 3 Dec 2026).
 - **Background jobs / launchd:** installing persistence is blocked for Claude. Write the
   files; give Harish the one command to run.
-- Target market: **anywhere except Pakistan, Bangladesh, Sri Lanka** (India was added on
-  12 Dec 2026; the team works from India, so "provider must be in India" is fine). From India only
-  freelance, project or agency work, never a job posting (`NO_JOBS_FROM`, 15 Dec 2026). Wanted mix per run:
-  at most 40% India, 60% abroad, more than 10 leads (`src/discovery/mix.ts`, 16 Dec 2026). Only buyers
+- Target market: **anywhere except India, Pakistan, Bangladesh, Sri Lanka** (17 Dec 2026: the team
+  finds Indian leads by hand, so the search drops India again: `HOME_MAX_SHARE=0`, set in config, not in
+  the input's `exclude_locations`, which would change the workbook signature). India was a target from 12
+  to 17 Dec (40% share at most from 16 Dec). The team still works from India in English/Hindi. Goal per
+  run: more than 10 leads, all from abroad. Only buyers
   of outside help: freelance, project or agency work. No sellers, recruiters' employee jobs,
   in-house hiring (`HIRING_LEADS=off`), gambling or illegal businesses, posts that need a provider
   elsewhere in person or another language than English/Hindi. Posts at most 48 hours old; the server

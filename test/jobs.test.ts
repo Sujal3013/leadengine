@@ -104,6 +104,14 @@ test('NO_JOBS_FROM=IN: an Indian job counts only when it is freelance or for an 
   assert.equal(v({ company_country: 'GB', engagement: 'contract', hire_type: 'freelance_or_project' }), 'keep', 'other countries as before');
 });
 
+test('India excluded (HOME_MAX_SHARE=0, 17 Dec 2026): no Indian job at all, also from a foreign company or for an India-based provider', () => {
+  const v = (over: Partial<JobRead>) => jobVerdict(read(over), ['PK', 'IN'], ['en', 'hi'], false, false, '', ['IN']);
+  assert.equal(v({ company_country: 'IN', engagement: 'freelance', hire_type: 'freelance_or_project' }), 'excluded_location');
+  assert.equal(v({ company_country: 'US', required_country: 'IN', engagement: 'freelance' }), 'excluded_location', 'LinkedIn places the job in India');
+  assert.equal(v({ company_country: 'US', required_country: 'IN', local_only: true, engagement: 'freelance' }), 'local_only', 'an India-based provider is no longer served');
+  assert.equal(v({ company_country: 'GB', engagement: 'freelance' }), 'keep');
+});
+
 test('job searches: proven ones in full, new words on a small trial, long dry ones nearly off, never gone', () => {
   const now = new Date('2026-12-17T04:00:00Z');
   const url = (geo: string, k: string) => `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(`"${k}"`)}&f_TPR=r43200&geoId=${geo}`;

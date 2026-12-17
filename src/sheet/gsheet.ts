@@ -33,7 +33,7 @@ export const HIRING_TAB = 'Hiring Leads (in-house)';
 /** Why a post is or is not a lead, in plain words, for the person checking the filter. */
 export const DROPPED_BECAUSE: Record<string, string> = {
   keep: 'LEAD (kept)', repeat_author: 'Same person: their newer post is the lead',
-  excluded_location: 'Excluded country (see exclude_locations)', wrong_location: 'Outside the target location', weak_location: 'Location unsure', unknown_location: 'Location unknown',
+  excluded_location: 'Excluded country (exclude_locations; India too since 17 Dec 2026, the team finds Indian leads by hand)', wrong_location: 'Outside the target location', weak_location: 'Location unsure', unknown_location: 'Location unknown',
   off_topic: 'Not about ads services', self_promo: 'Seller promoting own services', pre_seller: 'Seller promoting own services',
   pre_training: 'Course / training', pre_job: 'Job seeker or CV request', job_board: 'JOB BOARD LEAD (secondary: recruiter / jobs page)', hiring_off: 'Full-time in-house hiring',
   no_jobs_country: 'Job posting from India (only freelance / agency work is taken from there)',

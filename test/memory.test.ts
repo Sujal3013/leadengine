@@ -102,7 +102,8 @@ test('the memory file: kept between runs, and a damaged one is set aside', async
 class PlanStore extends MemoryStore implements PlanHolder { plan: Plan | null = { queries: [], terms: [], negatives: [], roles: [], pains: [], targets: [] } as unknown as Plan; }
 const cfg = (over: Partial<Config['discovery']> = {}): Config => {
   const c = loadConfig();
-  return { ...c, discovery: { ...c.discovery, profileFetch: 'with_post', secondOpinion: false, leadMaxAgeDays: 0, lastPostLookup: false, globalMaxPostsPerQuery: 50, fetchConcurrency: 1, ...over } };
+  // Leads from India wanted (HOME_MAX_SHARE above 0): phrases go out as written unless said otherwise.
+  return { ...c, discovery: { ...c.discovery, profileFetch: 'with_post', secondOpinion: false, leadMaxAgeDays: 0, lastPostLookup: false, globalMaxPostsPerQuery: 50, fetchConcurrency: 1, homeMaxShare: 1, ...over } };
 };
 const post = (id: number, query: string, text: string): Post => ({
   id: String(id), url: `https://www.linkedin.com/posts/x-activity-${7000000000000000000n + BigInt(id)}`, postedAt: now.toISOString(), text, query,

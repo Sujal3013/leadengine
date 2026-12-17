@@ -15,6 +15,7 @@ import { readFile, rename, writeFile } from 'node:fs/promises';
 import * as z from 'zod';
 import type { PostRec } from '../storage/store.ts';
 import type { Llm } from './llm.ts';
+import { isHomeLead } from './mix.ts';
 
 export interface SearchLog {
   runs: number;
@@ -47,6 +48,8 @@ export interface SearchMemory {
   abroad_works?: boolean;
   /** The values in `searches` count a home lead as half (they counted it full before 16 Dec 2026). */
   home_weighted?: boolean;
+  /** Home leads were taken out of `searches` when they stopped counting (forgetHome, 17 Dec 2026). */
+  home_forgotten?: boolean;
 }
 export interface MemoryFile { data: SearchMemory; save(): Promise<void> }
 
@@ -100,10 +103,17 @@ export const valueOf = (verdict: string): number => VALUE[verdict] ?? 0;
 /** Not judged (yet): says nothing about the phrase. */
 export const UNREAD = new Set(['unclassified', 'needs_ai', 'needs_profile']);
 
+/**
+ * The record a search is kept under: as sent, less its NOT (...) part. Since 17 Dec 2026 every phrase
+ * leaves out the India words (HOME_MAX_SHARE=0); keyed as sent, each would have started over with no
+ * record, and the dry phrases held back for weeks would have been bought in full again.
+ */
+export const recordKey = (sent: string): string => sent.replace(/ NOT \(.+\)$/, '');
+
 export interface Yield { posts: number; leads: number; value: number }
 /** Stored posts (first finder only) and the memory (every finder), whichever knows more. */
 export function recordOf(sent: string, history: Map<string, Yield>, mem: SearchMemory | undefined): Yield {
-  const h = history.get(sent), m = mem?.searches[sent];
+  const h = history.get(recordKey(sent)), m = mem?.searches[recordKey(sent)];
   return { posts: Math.max(h?.posts ?? 0, m?.posts ?? 0), leads: Math.max(h?.leads ?? 0, m?.leads ?? 0), value: Math.max(h?.value ?? 0, m?.value ?? 0) };
 }
 
@@ -129,7 +139,7 @@ export function rememberRun(mem: SearchMemory, searches: RunSearch[], now: Date)
   mem.runs++;
   mem.updated_at = at;
   for (const s of searches) {
-    const log = (mem.searches[s.sent] ??= { runs: 0, empty: 0, posts: 0, leads: 0, value: 0, full: false, last_at: at });
+    const log = (mem.searches[recordKey(s.sent)] ??= { runs: 0, empty: 0, posts: 0, leads: 0, value: 0, full: false, last_at: at });
     const read = s.verdicts.filter((v) => !UNREAD.has(v));
     const value = read.reduce((a, v) => a + valueOf(v), 0);
     log.runs++;
@@ -196,13 +206,17 @@ export function learnNarrowing(mem: SearchMemory, posts: PostRec[], words: strin
 export const HOME_WORDS: Record<string, string[]> = { IN: ['India', 'Mumbai', 'Delhi', 'Noida', 'Bengaluru'] };
 const hasAny = (text: string, words: string[]) => words.some((w) => new RegExp(`\\b${w}\\b`, 'i').test(text));
 
-/** The search with the home country's words ruled out, when the memory says so for this phrase. */
-export function abroadQuery(sent: string, mem: SearchMemory | undefined, home: string): string {
+/**
+ * The search with the home country's words ruled out: for every phrase when no lead from there is
+ * wanted (`every`, HOME_MAX_SHARE=0), else when the memory says so for this phrase. `trial` = the
+ * phrase that tries the form while LinkedIn has not been seen to take it.
+ */
+export function abroadQuery(sent: string, mem: SearchMemory | undefined, home: string, every = false, trial?: string): string {
   const words = HOME_WORDS[home];
   const key = plain(sent);
-  if (!mem?.abroad?.[key] || !words || mem.abroad_works === false) return sent;
-  // Not seen live yet: only the first phrase tries it, so a refusal costs one search, not many.
-  if (!mem.abroad_works && Object.keys(mem.abroad)[0] !== key) return sent;
+  if (!mem || !words || mem.abroad_works === false || (!every && !mem.abroad?.[key])) return sent;
+  // Not seen live yet: only one phrase tries it, so a refusal costs one search, not many.
+  if (!mem.abroad_works && (Object.keys(mem.abroad ?? {})[0] ?? trial) !== key) return sent;
   return `${sent} NOT (${words.map((w) => `"${w}"`).join(' OR ')})`;
 }
 
@@ -234,6 +248,34 @@ export function learnAbroad(mem: SearchMemory, searches: { sent: string; full: b
   return news;
 }
 
+/**
+ * Once, when home leads stop counting (HOME_MAX_SHARE=0, 17 Dec 2026): the records searched without
+ * the home words join their phrase's record, and the home leads in each record are taken out
+ * (`home` = per record key, what the stored posts show of them). Otherwise a phrase that found only
+ * Indian leads would keep its money and its place at the front.
+ */
+export function forgetHome(mem: SearchMemory, home: Map<string, { leads: number; value: number }>): void {
+  if (mem.home_forgotten) return;
+  for (const [sent, log] of Object.entries(mem.searches)) {
+    const key = recordKey(sent);
+    if (key === sent) continue;
+    const to = mem.searches[key];
+    if (to) {
+      Object.assign(to, { runs: to.runs + log.runs, empty: to.empty + log.empty, posts: to.posts + log.posts, leads: to.leads + log.leads, value: to.value + log.value });
+      if (log.last_at >= to.last_at) Object.assign(to, { full: log.full, last_at: log.last_at });
+      if ((log.last_lead_at ?? '') > (to.last_lead_at ?? '')) to.last_lead_at = log.last_lead_at;
+    } else mem.searches[key] = log;
+    delete mem.searches[sent];
+  }
+  for (const [key, h] of home) {
+    const log = mem.searches[key];
+    if (!log) continue;
+    log.leads = Math.max(0, log.leads - h.leads);
+    log.value = Math.max(0, log.value - h.value);
+  }
+  mem.home_forgotten = true;
+}
+
 /** Once: values recorded before home leads counted half are recounted from the stored posts. */
 export function weighHome(mem: SearchMemory, history: Map<string, Yield>): void {
   if (mem.home_weighted) return;
@@ -255,10 +297,11 @@ const asWritten = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').tri
  */
 export function answeredByShorter(queries: string[], mem: SearchMemory, sentAs: (q: string) => string, wordsOf: (q: string) => string[] | undefined): Set<string> {
   const all = queries.map((q) => {
-    const sent = sentAs(q), log = mem.searches[sent];
-    return { q, s: asWritten(plain(q)), words: wordsOf(q), complete: Boolean(log?.runs) && !log.full && !sent.includes(' NOT (') };
+    const sent = sentAs(q), log = mem.searches[recordKey(sent)];
+    return { q, s: asWritten(plain(q)), words: wordsOf(q), not: sent.includes(' NOT ('), complete: Boolean(log?.runs) && !log.full };
   });
-  return new Set(all.filter((x) => all.some((k) => k.complete && k.s.length < x.s.length && within(k.s, x.s) &&
+  // A shorter search without the home words does not answer a longer one that still wants them.
+  return new Set(all.filter((x) => all.some((k) => k.complete && (!k.not || x.not) && k.s.length < x.s.length && within(k.s, x.s) &&
     (!k.words?.length || k.words.some((w) => within(asWritten(w), x.s))))).map((x) => x.q));
 }
 
@@ -284,6 +327,10 @@ You get the asks of posts that became leads, and what each searched phrase has b
 - at least two of three from how buyers in the US, UK, Canada, Australia, the Gulf or Europe ask: most leads so far are from India, and more are wanted from abroad. Each ask starts with its country
 Fewer good phrases are better than many weak ones.`;
 
+/** HOME_MAX_SHARE=0 (17 Dec 2026): the team finds Indian leads by hand; the search is for the rest of the world only. */
+const ABROAD_ONLY = SUGGEST.replace(/^- at least two of three .*$/m,
+  '- every phrase from how buyers outside India ask (the US, UK, Canada, Australia, the Gulf, Europe): leads from India are no longer wanted at all, so avoid wording mostly Indian posts use. Each ask starts with its country');
+
 export interface SuggestInput {
   service: string;
   /** Phrases searched today (input + learned), unquoted. */
@@ -293,13 +340,15 @@ export interface SuggestInput {
   max: number;
   /** Leads from here are shown as such; asks from abroad come first. */
   home?: string;
+  /** No lead from `home` is wanted (HOME_MAX_SHARE=0): its asks are left out, every phrase is for abroad. */
+  homeOff?: boolean;
 }
 
 const clip = (t: string) => t.replace(/https?:\/\/\S+|\S+@\S+|\+?\d[\d\s().-]{7,}\d/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 350);
 
 /** Asks Claude for new phrases and keeps those that pass vet(); they start as trials. */
 export async function suggestPhrases(llm: Llm, model: string, mem: SearchMemory, d: SuggestInput, now: Date): Promise<{ news: string[]; usd: number; refused: string[] }> {
-  const asks = d.posts.filter((p) => p.verdict === 'keep' || p.verdict === 'repeat_author' || p.verdict === 'job_board')
+  const asks = d.posts.filter((p) => (p.verdict === 'keep' || p.verdict === 'repeat_author' || p.verdict === 'job_board') && !(d.homeOff && d.home && isHomeLead(d.home, p)))
     .sort((a, b) => Number(a.country === d.home) - Number(b.country === d.home) || b.fetched_at.localeCompare(a.fetched_at)).slice(0, 30);
   // With almost nothing to learn from, the answer would be a guess that costs money to check.
   if (asks.length < 3) return { news: [], usd: 0, refused: [] };
@@ -313,7 +362,7 @@ export async function suggestPhrases(llm: Llm, model: string, mem: SearchMemory,
     'Searched today (phrase | posts read | leads):', ...rows, '',
     `Retired: ${mem.learned.filter((l) => l.state === 'retired').map((l) => l.phrase).join(', ') || '(none)'}`,
   ].join('\n');
-  const { data, usd } = await llm.json({ model, system: SUGGEST, user, schema: SuggestSchema, effort: 'medium', maxTokens: 4000 });
+  const { data, usd } = await llm.json({ model, system: d.homeOff ? ABROAD_ONLY : SUGGEST, user, schema: SuggestSchema, effort: 'medium', maxTokens: 4000 });
   const news: string[] = [], refused: string[] = [];
   const texts = d.posts.filter((p) => !UNREAD.has(p.verdict)).map((p) => ({ s: stems(p.text), v: valueOf(p.verdict) }));
   const names = nameWords(d.posts);

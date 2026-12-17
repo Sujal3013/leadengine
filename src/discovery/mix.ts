@@ -6,6 +6,10 @@
 // not lost: they wait as "over_share" in the Posts tab, and the next run takes them first while they
 // are fresh enough. No rule here makes foreign leads; finding more of them is the search's work
 // (abroad searches and lead values in memory.ts, the phrases in the input file).
+//
+// HOME_MAX_SHARE=0 (owner, 17 Dec 2026: the team finds Indian leads by hand): no Indian lead at all,
+// not even to reach LEADS_MIN_PER_RUN. Mostly the location check has dropped them already; this
+// catches the rest, the posts that show the business is in India while the profile says elsewhere.
 import type { PostRec } from '../storage/store.ts';
 
 /** Places and money words only a post about work in India carries. */
@@ -32,7 +36,7 @@ export function askKey(text: string | null | undefined): string | null {
 }
 
 export interface MixRules { home: string; maxShare: number; minLeads: number }
-export interface Mix { abroad: number; unknown: number; home: number; waiting: number; hold: Set<PostRec> }
+export interface Mix { abroad: number; unknown: number; home: number; waiting: number; hold: Set<PostRec>; drop: Set<PostRec> }
 
 /** Best first: a buyer's own ask before a recruiter's post, then buying signals, then the newest. */
 const better = (a: PostRec, b: PostRec) =>
@@ -50,10 +54,11 @@ export function mixLeads(recs: PostRec[], r: MixRules): Mix {
     else if (posts.some((p) => p.country)) abroad++;
     else unknown++;
   }
+  if (r.maxShare <= 0) return { abroad, unknown, home: 0, waiting: 0, hold: new Set(), drop: new Set(home.flat()) };
   // A lead with no known country fills the count, but is not claimed as a foreign one.
   const byShare = r.maxShare >= 1 ? Infinity : Math.floor((abroad * r.maxShare) / (1 - r.maxShare) + 1e-9);
   const allowed = Math.max(byShare, r.minLeads - abroad - unknown, 0);
   home.sort((a, b) => better(a[0], b[0]));
   const over = home.slice(allowed);
-  return { abroad, unknown, home: home.length - over.length, waiting: over.length, hold: new Set(over.flat()) };
+  return { abroad, unknown, home: home.length - over.length, waiting: over.length, hold: new Set(over.flat()), drop: new Set() };
 }
