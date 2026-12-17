@@ -37,6 +37,7 @@ HOURS="$(setting RUN_WINDOW_HOURS 12)"           # posts and jobs of the last N 
 MAX_HOURS="$(setting RUN_WINDOW_MAX_HOURS 48)"    # catch-up never reaches further back than this
 [[ "$MAX_HOURS" =~ ^[0-9]+$ ]] && (( MAX_HOURS >= HOURS && MAX_HOURS <= 168 )) || { echo "RUN_WINDOW_MAX_HOURS must be $HOURS-168, got \"$MAX_HOURS\""; exit 1; }
 CATCH_UP="$(setting RUN_CATCH_UP on)"             # off = always exactly the last RUN_WINDOW_HOURS
+SKIP_SEEN="$(setting RUN_SKIP_SEEN on)"           # off = the full RUN_WINDOW_HOURS even when part of it was searched already
 CONSOLE="$(setting RUN_CONSOLE full)"             # steps = only the "== " step lines on screen (the log file keeps everything)
 STEP_LINES='/^== |^discovery: |^ *(narrowed searches: |every narrowed search |memory: |learned: |without India words: |the search without India words |country mix: )|^jobs: |^judged [0-9]+: |^google sheet( <-|: job rows)|^sheet copy <- |^database <- |^apify: |^(database sync|sheet copy) failed|^Google Sheet (sync failed|refused)/{ print; fflush() }'
 JOBS="$(setting RUN_JOBS on)"                     # off = posts only
@@ -96,6 +97,11 @@ window_from() {  # window_from <posts|jobs>: the moment this run's window starts
   if [[ "$last" =~ ^[0-9]+$ ]] && (( last < from )); then
     local floor=$(( RUN_START - MAX_HOURS * 3600 ))
     from=$(( last > floor ? last : floor ))
+  # Run again early (by hand, or after a late scheduled run): the hours of the last run are paid for
+  # already. Until 17 Dec 2026 they were bought again: the 16 Dec 13:11 run came 4 h after the one
+  # before and searched 12. One hour of overlap stays, for posts LinkedIn shows late.
+  elif [ "$SKIP_SEEN" != off ] && [[ "$last" =~ ^[0-9]+$ ]] && (( last - 3600 > from && last <= RUN_START )); then
+    from=$(( last - 3600 ))
   fi
   echo "$from"
 }
@@ -106,7 +112,7 @@ do_posts() {
   # The search takes whole hours, rounded up, but up to 5 min over RUN_WINDOW_HOURS counts as
   # RUN_WINDOW_HOURS, so an on-time first try asks for exactly that (a retry 15 min later: one hour more).
   local secs=$(( $(date +%s) - POSTS_FROM ))
-  local hours=$(( secs <= HOURS * 3600 + 300 ? HOURS : (secs + 3599) / 3600 ))
+  local hours=$(( secs <= HOURS * 3600 + 300 && POSTS_FROM <= RUN_START - HOURS * 3600 ? HOURS : (secs + 3599) / 3600 ))
   # Contacts from free sources only (post / About text, company website). Paid lookups need the owner's yes.
   step posts env DISCOVERY_POSTED_LIMIT="${hours}h" DISCOVERY_GLOBAL_MAX_POSTS="$(setting DISCOVERY_GLOBAL_MAX_POSTS 50)" ENRICH_PAID="$(setting ENRICH_PAID off)" \
     node src/cli.ts run "$INPUT" --once --no-sync && mark_done posts
@@ -122,6 +128,7 @@ ping_hc start
   say "start in $DIR, node $(node -v 2>/dev/null || echo MISSING), input $INPUT, window ${HOURS}h, Apify budget \$$APIFY_RUN_BUDGET_USD, retries $RETRIES after ${RETRY_MIN} min"
   (( POSTS_FROM < RUN_START - HOURS * 3600 - 300 )) && say "posts: catching up, window $(( (RUN_START - POSTS_FROM + 3599) / 3600 ))h (the last successful posts run started $(( (RUN_START - POSTS_FROM) / 60 )) min ago)"
   (( JOBS_FROM < RUN_START - HOURS * 3600 - 300 )) && [ "$JOBS" != "off" ] && say "jobs: catching up, window $(( (RUN_START - JOBS_FROM + 3599) / 3600 ))h"
+  (( POSTS_FROM > RUN_START - HOURS * 3600 )) && say "posts: only the last $(( (RUN_START - POSTS_FROM + 3599) / 3600 ))h, the hours before were searched already"
   FAILED=()
   if ! command -v node >/dev/null; then
     FAILED=("node-missing")

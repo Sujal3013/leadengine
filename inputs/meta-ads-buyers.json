@@ -172,7 +172,19 @@
     "looking to hire a media buyer",
     "looking to outsource our marketing",
     "looking for a marketing company",
-    "looking for a lead generation agency"
+    "looking for a lead generation agency",
+    "looking for an experienced",
+    "looking for someone",
+    "looking to connect",
+    "looking to collaborate",
+    "looking to partner",
+    "looking for a freelancer",
+    "looking for freelancers",
+    "meta ads manager",
+    "meta ads specialist",
+    "meta ads expert",
+    "looking for an ad agency",
+    "on the lookout for"
   ],
   "query_with_any": {
     "hiring a freelance": [
@@ -253,6 +265,59 @@
       "ads",
       "marketing",
       "media"
+    ],
+    "looking for an experienced": [
+      "meta ads",
+      "facebook ads",
+      "performance marketing"
+    ],
+    "looking for someone": [
+      "meta ads",
+      "facebook ads",
+      "performance marketing"
+    ],
+    "looking to connect": [
+      "meta ads",
+      "facebook ads",
+      "performance marketing"
+    ],
+    "looking to collaborate": [
+      "meta ads",
+      "facebook ads",
+      "performance marketing"
+    ],
+    "looking to partner": [
+      "meta ads",
+      "performance marketing",
+      "marketing agency"
+    ],
+    "looking for a freelancer": [
+      "ads",
+      "marketing"
+    ],
+    "looking for freelancers": [
+      "ads",
+      "marketing"
+    ],
+    "meta ads manager": [
+      "freelance",
+      "freelancer",
+      "project"
+    ],
+    "meta ads specialist": [
+      "freelance",
+      "freelancer",
+      "project"
+    ],
+    "meta ads expert": [
+      "freelance",
+      "freelancer",
+      "project",
+      "agency"
+    ],
+    "on the lookout for": [
+      "ads",
+      "marketing"
     ]
   },
   "query_max_posts": {
@@ -310,7 +375,19 @@
     "looking to hire a media buyer": 15,
     "looking to outsource our marketing": 15,
     "looking for a marketing company": 15,
-    "looking for a lead generation agency": 15
+    "looking for a lead generation agency": 15,
+    "looking for an experienced": 25,
+    "looking for someone": 25,
+    "looking to connect": 15,
+    "looking to collaborate": 15,
+    "looking to partner": 15,
+    "looking for a freelancer": 25,
+    "looking for freelancers": 15,
+    "meta ads manager": 15,
+    "meta ads specialist": 15,
+    "meta ads expert": 15,
+    "looking for an ad agency": 15,
+    "on the lookout for": 10
   },
   "jobs": {
     "keywords": [
@@ -319,18 +396,12 @@
       "media buyer",
       "paid social",
       "performance marketing",
-      "paid media",
       "freelance media buyer",
-      "meta ads specialist"
+      "freelance paid ads specialist",
+      "fractional paid media"
     ],
     "markets": {
-      "Worldwide": "92000000",
-      "USA": "103644278",
-      "UK": "101165590",
-      "Canada": "101174742",
-      "UAE": "104305776",
-      "Australia": "101452733",
-      "Saudi Arabia": "100459316"
+      "Worldwide": "92000000"
     },
     "per_keyword": 100
   }

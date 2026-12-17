@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import * as z from 'zod';
 import { loadConfig, type Config } from '../src/config.ts';
 import { apifyProfiles, normalizePost, type AuthorDetails, type Post } from '../src/discovery/apify.ts';
-import { discover, isProvenDry, queryHistory, type PlanHolder } from '../src/discovery/discover.ts';
+import { contentVerdict, discover, isProvenDry, queryHistory, type PlanHolder } from '../src/discovery/discover.ts';
 import type { GateResult } from '../src/discovery/gate.ts';
 import { ClaudeLlm, type JsonRequest, type Llm } from '../src/discovery/llm.ts';
 import type { Plan } from '../src/discovery/planner.ts';
@@ -414,4 +414,37 @@ test('unread posts do not count against their phrase, and posts left unread when
   await go([]);
   const v = new Map((await store.load()).posts.map((p) => [p.post_id, p.verdict]));
   assert.deepEqual([v.get('1'), v.get('2')], ['keep', 'unclassified'], 'a post Claude declined is not asked about for ever');
+});
+
+test('asks the team picked by hand and the gate used to lose; look-alikes stay out', () => {
+  const dc = cfg().discovery;
+  const base = gate('We need an agency');
+  const no = { ...base.checks, wants_outside_help: false };
+  const v = (over: Partial<GateResult>) => contentVerdict(dc, { ...base, ...over });
+  // a skill in a market is not a place
+  assert.equal(v({ local_provider_required: true, required_place: 'UAE market experience', required_country: 'AE' }), null);
+  assert.equal(v({ local_provider_required: true, required_place: 'Cairo', required_country: 'EG' }), 'local_only');
+  // "looking for a Performance Marketer for my brand"
+  const brand = { checks: no, provider_sought: 'either', hire_type: 'unclear', buyer_score: 65, relevance_score: 70 } as const;
+  assert.equal(v(brand), null);
+  assert.equal(v({ ...brand, buyer_score: 35 }), 'not_buyer', 'someone who wants to learn ads');
+  assert.notEqual(v({ ...brand, hire_type: 'employee_permanent' }), null, 'a salaried job stays a job');
+  // a marketing agency wanted, ads not named
+  const agency = { relevance_score: 35, buyer_score: 45, provider_sought: 'agency', hire_type: 'agency_or_partner' } as const;
+  assert.equal(v(agency), null);
+  assert.equal(v({ ...agency, buyer_score: 35 }), 'off_topic', 'affiliate and influencer partners');
+  assert.equal(v({ ...agency, relevance_score: 15 }), 'off_topic');
+  // an agency looking for freelancers, read as a seller
+  const studio = { checks: no, author_role: 'seller', lead_type: 'agency_partnership', provider_sought: 'freelancer', hire_type: 'freelance_or_project', buyer_score: 35 } as const;
+  assert.equal(v(studio), null);
+  assert.equal(v({ ...studio, self_promo: true }), 'self_promo');
+  assert.equal(v({ ...studio, provider_sought: 'agency', hire_type: 'agency_or_partner' }), 'self_promo', 'agencies offering to resell');
+});
+
+test('a strong ask dropped for its place gets a second reading', async () => {
+  const store = new PlanStore();
+  const llm = new GateLlm((g, n) => (n === 0 ? { ...g, local_provider_required: true, required_place: 'Dubai', required_country: 'AE' } : g));
+  await discover({ store, spec, cfg: cfg({ profileFetch: 'with_post', secondOpinion: true }), llm, now: () => new Date(), fetchPosts: fetcher([shortPost('1', 'Sara Khan', 'Looking for a freelance Meta ads agency for a UAE project')]) });
+  assert.equal(llm.calls, 3, 'two readings disagree, the third decides');
+  assert.equal((await store.load()).posts[0].verdict, 'keep');
 });

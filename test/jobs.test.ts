@@ -1,6 +1,7 @@
 // LinkedIn Jobs rules (src/jobs/rules.ts): verdicts, one lead per company, and sheet marks sent once.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { DRY_AFTER, planJobSearches } from '../src/jobs/plan.ts';
 import { companyKeys, jobFit, jobPrefilter, jobVerdict, keptCompanies, marksToSend, UNREVIEWED, type JobRead, type Judged } from '../src/jobs/rules.ts';
 
 const read = (o: Partial<JobRead>): JobRead => ({
@@ -101,4 +102,25 @@ test('NO_JOBS_FROM=IN: an Indian job counts only when it is freelance or for an 
   assert.equal(v({ company_country: 'IN', engagement: 'freelance', hire_type: 'freelance_or_project' }), 'keep');
   assert.equal(v({ company_country: 'IN', engagement: 'contract', hire_type: 'agency_or_partner' }), 'keep');
   assert.equal(v({ company_country: 'GB', engagement: 'contract', hire_type: 'freelance_or_project' }), 'keep', 'other countries as before');
+});
+
+test('job searches: proven ones in full, new words on a small trial, long dry ones nearly off, never gone', () => {
+  const now = new Date('2026-12-17T04:00:00Z');
+  const url = (geo: string, k: string) => `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(`"${k}"`)}&f_TPR=r43200&geoId=${geo}`;
+  const jobs: Record<string, Judged> = {};
+  const put = (n: number, geo: string, k: string, verdict: string, at = '2026-12-16T04:00:00Z') => {
+    for (let i = 0; i < n; i++) { const id = `${geo}-${k}-${verdict}-${at}-${i}`; jobs[id] = { id, verdict, reason: '', at, raw: { inputUrl: url(geo, k) } }; }
+  };
+  put(DRY_AFTER, '1', 'paid media', 'fulltime');
+  put(DRY_AFTER, '1', 'paid social', 'fulltime'); put(1, '1', 'paid social', 'keep');
+  put(100, '1', 'media buyer', 'recruiter');
+  put(DRY_AFTER, '1', 'old words', 'fulltime', '2026-11-01T04:00:00Z');
+  put(60, '1', 'unread words', 'unjudged');
+  const plan = planJobSearches({ jobs }, { Worldwide: '1' }, ['paid media', 'paid social', 'media buyer', 'old words', 'unread words', 'New Words'], 100, now);
+  assert.deepEqual(plan.map((p) => [p.kind, p.limit, p.keywords]), [
+    ['full', 100, ['paid social', 'media buyer']],
+    ['trial', 25, ['old words', 'unread words', 'New Words']],
+    ['dry', 10, ['paid media']],
+  ]);
+  assert.deepEqual(planJobSearches({ jobs: {} }, { Worldwide: '1', UK: '2' }, ['a'], 20).map((p) => [p.market, p.limit]), [['Worldwide', 20], ['UK', 20]], 'per_keyword is never raised');
 });

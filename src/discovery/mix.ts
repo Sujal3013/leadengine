@@ -22,6 +22,15 @@ export function isHomeLead(home: string, rec: Pick<PostRec, 'country' | 'text'>)
   return IN_INDIA.test(rec.text) || (!rec.country && /\bindia\b/i.test(rec.text));
 }
 
+/**
+ * The ask itself, to see the same one posted twice: the Noida estate agent of 15 Dec 2026 posted it
+ * as a person and as the company page, and became two leads. Null = too short to tell asks apart.
+ */
+export function askKey(text: string | null | undefined): string | null {
+  const t = (text ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  return t.length >= 120 ? t.slice(0, 300) : null;
+}
+
 export interface MixRules { home: string; maxShare: number; minLeads: number }
 export interface Mix { abroad: number; unknown: number; home: number; waiting: number; hold: Set<PostRec> }
 

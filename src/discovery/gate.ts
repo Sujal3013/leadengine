@@ -59,7 +59,9 @@ export const GateSchema = z.object({
   matched_phrase: z.string().nullable().describe('the user phrase this post matches IN MEANING (copy it exactly), or null if none does'),
   buyer_score: z.number().describe('0-100: how strong and current the buying intent is for this service'),
   need: z.string().describe('one short line: what they need'),
-  engagement: z.enum(['agency', 'freelance', 'fulltime', 'advice', 'unclear']),
+  // .catch: a word outside the list ("agency or freelance") used to fail the whole answer, and the post
+  // was lost as "AI could not judge": two good asks of 3 Dec 2026, found again in the team's own list.
+  engagement: z.enum(['agency', 'freelance', 'fulltime', 'advice', 'unclear']).catch('unclear'),
   urgency: z.enum(['high', 'medium', 'low']),
   company: z.string().nullable().describe("the author's company name, if the post or headline shows it"),
   author_country: z.string().nullable().describe('ISO alpha-2 country where the AUTHOR or their company is based, only if the text says so'),

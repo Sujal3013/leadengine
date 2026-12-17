@@ -20,6 +20,7 @@ export interface RunMeta {
   steps: { name: string; code: number; secs: number }[];  // every try of every step, in order
   budgetUsd: number;          // APIFY_RUN_BUDGET_USD
   budgetUsed: number | null;  // what the run's budget file says was spent
+  inr?: number;               // rupees per dollar, for the cost per lead
   apify: ApifyUsage | null;   // the month, read after the run
 }
 
@@ -176,6 +177,18 @@ export function summarize(report: Any, m: RunMeta): Summary {
   const apifyJobs = sum(jobs.map((j) => j.apify_usd)), aiJobs = sum(jobs.map((j) => j.ai_usd));
   const parts = Object.entries(spend).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).map(([s, n]) => `${s} ${usd(n)}`).join(', ');
   lines.push(`Money       Apify ${usd(apifyPosts + apifyJobs)} (posts ${usd(apifyPosts)}, jobs ${usd(apifyJobs)}) · Claude ${usd(aiPosts + aiJobs)} · run budget ${m.budgetUsed === null ? '?' : usd(m.budgetUsed)} of ${usd(m.budgetUsd)}${parts ? ` | ${parts}` : ''}`);
+  // The owner's target (17 Dec 2026): Rs 10 a lead.
+  const total = apifyPosts + apifyJobs + aiPosts + aiJobs;
+  const each = (n: number, k: number) => `$${(n / k).toFixed(3)}${m.inr ? ` (Rs ${((n / k) * m.inr).toFixed(1)})` : ''}`;
+  if (total > 0) {
+    const cost = [
+      allLeads.length ? `${each(total, allLeads.length)} a lead` : `${usd(total)} and no leads`,
+      postLeads.length ? `posts ${each(apifyPosts + aiPosts, postLeads.length)}` : '',
+      m.jobs && jobLeads.length ? `jobs ${each(apifyJobs + aiJobs, jobLeads.length)}` : '',
+    ].filter(Boolean).join(', ');
+    lines.push(`Cost        ${cost}`);
+    md.push(`**Cost per lead:** ${cost}`, '');
+  }
   md.push('### Money', '', '| | Posts | Jobs | Total |', '|---|---|---|---|');
   md.push(`| Apify | ${usd(apifyPosts)} | ${usd(apifyJobs)} | ${usd(apifyPosts + apifyJobs)} |`);
   md.push(`| Claude | ${usd(aiPosts)} | ${usd(aiJobs)} | ${usd(aiPosts + aiJobs)} |`);

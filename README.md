@@ -558,6 +558,7 @@ The **Location Evidence** column shows every vote, plus `post:AE` when the work'
 | `hiring_lead` | `HIRING_LEADS=secondary`: the author's own company hires an employee for the work. A secondary lead (Priority `3 - Hiring`, Sheet tab "Hiring Leads (in-house)", database category `hiring`), to be pitched a freelancer or agency instead of a hire. Recruiters' and jobs pages' roles stay `permanent_job`; on-site elsewhere, another language or another ad platform are dropped as for buyers; big companies' salaried hires stay `mnc_salaried` |
 | `no_jobs_country` | a job posting (someone would join as an employee) from a `NO_JOBS_FROM` country; freelance and agency asks from there stay leads |
 | `over_share` | a good lead from India beyond its share of the run (`HOME_MAX_SHARE`): waits in the Posts tab and is considered again by the next run while it is fresh enough |
+| `same_ask` | the same request as another lead, posted by a second author (the person and the company page): one client, one lead |
 | `job_board` | a jobs page or recruiter posting another company's role |
 | `not_buyer` · `self_promo` | not someone who will buy the service (job seekers, sellers) |
 | `low_score` | a buyer, but under `MIN_INTENT_POINTS` |
@@ -1059,6 +1060,8 @@ systemd timer in `deploy/` on a server or by the GitHub Actions workflow `.githu
 | `RUN_INPUT` | `inputs/meta-ads-buyers.json` | the search file the server runs |
 | `RUN_WINDOW_HOURS` | 12 | posts and jobs of the last N hours in every run |
 | `RUN_CATCH_UP` | on | posts and jobs each remember when their last successful run started (`output/.window-posts`, `.window-jobs`). A run that starts late, or follows a failed or skipped run, searches back to that moment instead (whole hours for posts; 5 min late still counts as on time). `off` = always exactly `RUN_WINDOW_HOURS` |
+| `RUN_SKIP_SEEN` | on | a run that starts soon after the last successful one searches only the new hours (plus 1 h of overlap) instead of buying the same posts and jobs again. `off` = always the full window; hours typed into the GitHub form switch it off for that run |
+| `USD_INR` | 92 | rupees per dollar, for the cost per lead in the run summary |
 | `RUN_WINDOW_MAX_HOURS` | 48 | catch-up never reaches further back than this (the oldest a lead may be). The run's Apify budget still caps a long catch-up |
 | `RUN_CONSOLE` | full | `steps` = only the `== ` step lines on screen; the log file keeps everything. GitHub Actions uses `steps`: a public repo's run console can be read by anyone |
 | `RUN_JOBS` | on | `off` = posts only |

@@ -31,6 +31,7 @@ try {
     steps,
     budgetUsd: num(env.APIFY_RUN_BUDGET_USD, 2),
     budgetUsed: budget && Number.isFinite(Number(budget.spent)) ? Number(budget.spent) : null,
+    inr: num(env.USD_INR, 92), // Rs 92.2 on 17 Dec 2026
     apify: env.APIFY_TOKEN ? await readApifyUsage(env.APIFY_TOKEN) : null,
   };
   const s = summarize(report, meta);

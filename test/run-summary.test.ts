@@ -10,7 +10,7 @@ const start = Date.parse('2026-12-14T16:07:00Z') / 1000; // 21:37 IST
 const meta = (over: Partial<RunMeta> = {}): RunMeta => ({
   start, postsFrom: start - 12 * 3600, jobsFrom: start - 12 * 3600, hours: 12, jobs: true, failed: [],
   steps: [{ name: 'posts', code: 0, secs: 312 }, { name: 'jobs', code: 0, secs: 600 }, { name: 'sync', code: 0, secs: 40 }],
-  budgetUsd: 2, budgetUsed: 1.1, apify: { ok: true, used: 3.4, max: 5, left: 1.6, reached: false, resets: '2027-01-12' }, ...over,
+  budgetUsd: 2, budgetUsed: 1.1, inr: 92, apify: { ok: true, used: 3.4, max: 5, left: 1.6, reached: false, resets: '2027-01-12' }, ...over,
 });
 
 const report = {
@@ -50,6 +50,9 @@ test('run summary: leads by kind, plain drop reasons, phrases, money and Sheet r
   assert.doesNotMatch(text, /Dropped .*LEAD \(kept\)/, 'leads are not drop reasons');
   assert.match(text, /111 searched: 3 brought posts, 108 brought none, 2 brought leads/);
   assert.match(text, /Apify \$1\.39 \(posts \$0\.59, jobs \$0\.80\) · Claude \$0\.28 · run budget \$1\.10 of \$2\.00/);
+  // (0.59 + 0.80 + 0.19 + 0.09) / 3 leads; the owner's target is Rs 10.
+  assert.match(text, /Cost {8}\$0\.557 \(Rs 51\.2\) a lead, posts \$0\.390 \(Rs 35\.9\), jobs \$0\.890 \(Rs 81\.9\)/);
+  assert.match(text, /Countries {3}India 1 \(33%\), abroad 2 \(67%\)/);
   assert.match(text, /Apify month \$3\.40 of \$5\.00 used, \$1\.60 left, resets after 2027-01-12/);
   assert.match(text, /Leads \+1 \(rows 66\) · Hiring Leads \(in-house\) \+1 \(rows 2\) · Posts \+240 \(rows 2741-2980\) · Jobs \+1, Jobs filtered \+379/);
   assert.match(text, /Database {4}off \(no DATABASE_URL\)/);

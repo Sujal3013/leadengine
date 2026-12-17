@@ -241,6 +241,27 @@ export function weighHome(mem: SearchMemory, history: Map<string, Yield>): void 
   mem.home_weighted = true;
 }
 
+// ------------------------------------------------------------------ the same posts bought twice
+
+const asWritten = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter((w) => w && w !== 'a');
+
+/**
+ * Phrases a shorter one already answers: "looking for a meta ads" returns every post of "looking for a
+ * meta ads specialist", and Apify bills them again. Skipped only while the shorter search came back
+ * below its cap the last time; once it fills up, the longer one can reach further and is searched again.
+ * In no run of Nov-Dec 2026 did the longer one add a post. Words are compared as written, without stems:
+ * "looking for a performance marketer" brought 101 posts with those words and 3 with "marketing", so
+ * neither answers the other, nor does "freelance" answer "freelancer" (0 of 133 posts).
+ */
+export function answeredByShorter(queries: string[], mem: SearchMemory, sentAs: (q: string) => string, wordsOf: (q: string) => string[] | undefined): Set<string> {
+  const all = queries.map((q) => {
+    const sent = sentAs(q), log = mem.searches[sent];
+    return { q, s: asWritten(plain(q)), words: wordsOf(q), complete: Boolean(log?.runs) && !log.full && !sent.includes(' NOT (') };
+  });
+  return new Set(all.filter((x) => all.some((k) => k.complete && k.s.length < x.s.length && within(k.s, x.s) &&
+    (!k.words?.length || k.words.some((w) => within(asWritten(w), x.s))))).map((x) => x.q));
+}
+
 // ------------------------------------------------------------------ new phrases
 
 const SuggestSchema = z.object({

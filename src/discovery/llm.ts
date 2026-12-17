@@ -2,7 +2,7 @@
 // cost, so every AI call ends up in the Spend tab like any other paid call.
 import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
-import type * as z from 'zod';
+import * as z from 'zod';
 
 export interface JsonRequest<T> {
   model: string;
@@ -45,8 +45,29 @@ const PRICE: Record<string, [number, number]> = {
   'claude-opus-5-5': [4, 20],
 };
 
+/**
+ * The SDK (1.3.0) moves every `enum` of a schema into the description text, so Claude was told the
+ * allowed words but not held to them: an answer such as "agency or freelance" failed the check, cost a
+ * second call and could lose the post (4 posts of Nov-Dec 2026, and jobs the same way). The API itself
+ * supports enum in output_config.format; this puts the lists back.
+ */
+export function strictFormat<T>(schema: z.ZodType<T>) {
+  const format = zodOutputFormat(schema as any);
+  const restore = (from: any, to: any): void => {
+    if (!from || !to || typeof from !== 'object' || typeof to !== 'object') return;
+    if (Array.isArray(from.enum) && to.type === 'string') to.enum = from.enum;
+    for (const k of ['properties', '$defs']) for (const [name, v] of Object.entries(from[k] ?? {})) restore(v, to[k]?.[name]);
+    if (from.items) restore(from.items, to.items);
+    (from.anyOf ?? from.oneOf ?? []).forEach((v: any, i: number) => restore(v, to.anyOf?.[i]));
+  };
+  restore(z.toJSONSchema(schema as any, { reused: 'ref' }), format.schema);
+  return format;
+}
+
 export class ClaudeLlm implements Llm {
   private client: Anthropic;
+  /** The API refused a schema with its enums: the SDK's own form is used from then on. */
+  private looseFormat = false;
 
   constructor(apiKey?: string) {
     this.client = new Anthropic({ apiKey, maxRetries: 3 });
@@ -71,16 +92,19 @@ export class ClaudeLlm implements Llm {
       max_tokens: req.maxTokens,
       system: req.system,
       messages: [{ role: 'user', content: req.user }],
-      output_config: { effort: req.effort, format: zodOutputFormat(req.schema as any) },
+      output_config: { effort: req.effort, format: this.looseFormat ? zodOutputFormat(req.schema as any) : strictFormat(req.schema) },
     });
     try {
       try {
         res = await call();
       } catch (e) {
+        if (!this.looseFormat && e instanceof Anthropic.BadRequestError && /schema|output_config|enum/i.test(e.message)) {
+          this.looseFormat = true;
+          res = await call();
         // One answer outside the schema (an enum value not in the list) used to lose the post:
         // a real agency request ended "unclassified" on 26 Nov. One more try, then give up.
-        if (!/Failed to parse structured output/i.test(String((e as any)?.message ?? e))) throw e;
-        res = await call();
+        } else if (!/Failed to parse structured output/i.test(String((e as any)?.message ?? e))) throw e;
+        else res = await call();
       }
     } catch (e) {
       throw unavailable(e) ?? e;

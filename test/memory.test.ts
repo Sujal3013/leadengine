@@ -8,7 +8,7 @@ import { loadConfig, type Config } from '../src/config.ts';
 import type { Post } from '../src/discovery/apify.ts';
 import { discover, type PlanHolder } from '../src/discovery/discover.ts';
 import type { JsonRequest, Llm } from '../src/discovery/llm.ts';
-import { deeper, emptyMemory, learnNarrowing, nameWords, openMemory, rememberRun, stems, suggestPhrases, vet, within, type SearchMemory } from '../src/discovery/memory.ts';
+import { answeredByShorter, deeper, emptyMemory, learnNarrowing, nameWords, openMemory, rememberRun, stems, suggestPhrases, vet, within, type SearchMemory } from '../src/discovery/memory.ts';
 import type { Plan } from '../src/discovery/planner.ts';
 import { MemoryStore, type PostRec } from '../src/storage/store.ts';
 
@@ -168,4 +168,19 @@ test('LEARN=off and runs without a memory search every phrase alike', async () =
   await discover({ store: new PlanStore(), spec: { service: 'x', queries: ['b', 'a'] }, cfg: cfg({ learn: false }), llm: new FakeLlm(), now: () => now, memory: { data: mem, save: async () => {} }, fetchPosts: async (q) => { asked.push(q); return []; } });
   assert.deepEqual(asked, ['"b"', '"a"']);
   assert.equal(mem.runs, 0);
+});
+
+test('a longer phrase is not bought again while the shorter one returns everything', () => {
+  const mem = emptyMemory();
+  const qs = ['"looking for a meta ads"', '"looking for a meta ads specialist"', '"freelance marketer"', '"freelance marketer needed"', '"freelance marketer ads"', '"looking for a freelance"', '"looking for a freelancer"', '"never searched"', '"never searched before"', '"need a digital marketer"', '"need a digital marketing agency"', '"we are looking for a performance"', '"looking for a performance marketer"'];
+  const words = (q: string) => (q === '"freelance marketer"' ? ['ads', 'media'] : undefined);
+  mem.searches['"looking for a meta ads"'] = log();
+  mem.searches['"freelance marketer"'] = log();
+  mem.searches['"looking for a freelance"'] = log();
+  mem.searches['"need a digital marketer"'] = log();
+  mem.searches['"we are looking for a performance"'] = log();
+  const skip = () => [...answeredByShorter(qs, mem, (q) => q, words)];
+  assert.deepEqual(skip(), ['"looking for a meta ads specialist"', '"freelance marketer ads"'], 'a narrowed phrase answers only phrases that carry its topic word');
+  mem.searches['"looking for a meta ads"'].full = true;
+  assert.deepEqual(skip(), ['"freelance marketer ads"'], 'the short one is cut off: the longer one finds more');
 });

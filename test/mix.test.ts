@@ -6,7 +6,7 @@ import type { Post } from '../src/discovery/apify.ts';
 import { discover, queryHistory, type PlanHolder } from '../src/discovery/discover.ts';
 import type { JsonRequest, Llm } from '../src/discovery/llm.ts';
 import { abroadQuery, emptyMemory, learnAbroad, weighHome, type SearchMemory } from '../src/discovery/memory.ts';
-import { isHomeLead, mixLeads } from '../src/discovery/mix.ts';
+import { askKey, isHomeLead, mixLeads } from '../src/discovery/mix.ts';
 import type { Plan } from '../src/discovery/planner.ts';
 import { MemoryStore, type PostRec } from '../src/storage/store.ts';
 
@@ -121,4 +121,16 @@ test('when LinkedIn refuses NOT, the phrase is searched as before in the same ru
   assert.equal((await go([post(1, 'US', '"a"')])).length, 2);
   assert.equal(mem.abroad_works, false);
   assert.deepEqual(await go([]), ['"a"']);
+});
+
+test('the same request posted by the person and the company page is one lead; short asks are never merged', async () => {
+  const ask = 'We are looking for a marketing agency or a freelancer to run our ads on Meta and Google for our real estate business. Please send case studies and references.';
+  assert.equal(askKey('Need help with our ads'), null);
+  assert.equal(askKey(ask), askKey(`${ask.toUpperCase()} !!`));
+  const store = new PlanStore();
+  const go = (posts: Post[]) => discover({ store, spec: { service: 'Meta ads', queries: ['a'] }, cfg: cfg(), llm, now: () => now, fetchPosts: async () => posts });
+  const first = await go([post(1, 'US', '"a"', ask), post(2, 'US', '"a"', `🏢 ${ask}`), post(3, 'GB', '"a"'), post(4, 'GB', '"a"')]);
+  assert.equal(first.kept, 3);
+  assert.equal(first.verdicts.same_ask, 1);
+  assert.equal((await go([post(5, 'US', '"a"', ask)])).verdicts.same_ask, 1, 'also when the first one became a lead in an earlier run');
 });

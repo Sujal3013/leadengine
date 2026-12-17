@@ -20,7 +20,7 @@ on:
   workflow_dispatch:   # Actions tab -> leads -> Run workflow (on main: the saved state lives there)
     inputs:
       window_hours:
-        description: 'Hours to search back (empty = 12, or since the last successful run)'
+        description: 'Hours to search back (empty = only what is new since the last successful run)'
         required: false
         default: ''
       jobs:
@@ -56,6 +56,7 @@ jobs:
       DISCOVERY_GLOBAL_MAX_POSTS: '50'      # as measured on 12 Dec 2026 (the Mac's .env still says 20)
       APIFY_RUN_BUDGET_USD: '2'             # Apify money per run, retry included
       RUN_WINDOW_HOURS: ${{ inputs.window_hours || '12' }}
+      RUN_SKIP_SEEN: ${{ inputs.window_hours && 'off' || 'on' }}   # hours typed in the form are searched in full
       RUN_JOBS: ${{ inputs.jobs || 'on' }}
       LEARN: ${{ inputs.learn || 'on' }}              # the search memory (src/discovery/memory.ts); scheduled runs: on
       RUN_CONSOLE: ${{ vars.RUN_CONSOLE || 'steps' }}   # repo variable RUN_CONSOLE=full once the repo is private

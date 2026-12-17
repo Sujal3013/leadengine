@@ -38,6 +38,7 @@ export const DROPPED_BECAUSE: Record<string, string> = {
   pre_training: 'Course / training', pre_job: 'Job seeker or CV request', job_board: 'JOB BOARD LEAD (secondary: recruiter / jobs page)', hiring_off: 'Full-time in-house hiring',
   no_jobs_country: 'Job posting from India (only freelance / agency work is taken from there)',
   over_share: 'GOOD LEAD from India, over its share of this run (HOME_MAX_SHARE): waits for the next run while it is fresh',
+  same_ask: 'Same request as another lead (posted twice, e.g. by the person and the company page)',
   hiring_lead: 'HIRING LEAD (secondary: their own company hires in-house; pitch a freelancer / agency instead)',
   restricted_business: 'Gambling or illegal business (never taken)',
   permanent_job: 'A job (employee hiring), not freelance / project / agency work',

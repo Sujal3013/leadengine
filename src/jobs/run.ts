@@ -16,6 +16,7 @@ import { ApifyRunError, apifyRun, readDataset } from '../shared/apify-run.ts';
 import { RunBudget } from '../shared/budget.ts';
 import { addToReport } from '../shared/run-report.ts';
 import type { InputSpec } from '../storage/workbook.ts';
+import { planJobSearches, type JobSearch } from './plan.ts';
 import { companyKeys, jobContactEmails, jobFit, jobPrefilter, JOB_SYSTEM, JobSchema, jobUserText, jobVerdict, keptCompanies, marksToSend, type JobRead, type JobsState } from './rules.ts';
 
 try { process.loadEnvFile('.env'); } catch { /* env vars only */ }
@@ -29,7 +30,9 @@ const TAB = JOBS_TAB;
 // current search. The defaults below are what was built in until 29 Nov 2026.
 const INPUT = process.argv.find((a) => a.startsWith('--input='))?.slice(8) ?? 'inputs/meta-ads-buyers.json';
 const spec: InputSpec = await readFile(INPUT, 'utf8').then(JSON.parse).catch(() => ({}));
-// LinkedIn caps each search, so the main markets get their own search on top of the worldwide one.
+// LinkedIn caps each search, so a market can get its own search on top of the worldwide one. The input
+// has only Worldwide since 17 Dec 2026: the six other markets brought 1,522 of the 2,919 jobs bought since
+// 3 Dec, 7 of the 47 leads, none of them "Strong", and nothing at all from 12 Dec on.
 const GEOS: Record<string, string> = spec.jobs?.markets ?? { Worldwide: '92000000', USA: '103644278', UK: '101165590', Canada: '101174742', UAE: '104305776', Australia: '101452733', 'Saudi Arabia': '100459316' };
 const KEYWORDS = spec.jobs?.keywords ?? ['meta ads', 'facebook ads', 'media buyer', 'paid social', 'performance marketing', 'paid media', 'freelance media buyer', 'meta ads specialist'];
 const EXCLUDED = countryCodes(spec.exclude_locations ?? ['India', 'Pakistan', 'Bangladesh', 'Sri Lanka']);
@@ -59,16 +62,18 @@ const budget = RunBudget.fromEnv();
 const JOB_USD = Math.max(Number(env.APIFY_USD_PER_JOB ?? 0.002) || 0.002, 0.002);
 // Per market, for the run report (scripts/ops/run-summary.ts).
 const markets: { name: string; jobs: number; usd: number; per: number; note?: string }[] = [];
-async function fetchGeo(name: string, geo: string): Promise<any[]> {
+async function fetchGeo(s: JobSearch): Promise<any[]> {
+  const { geo, keywords } = s;
+  const name = s.kind === 'full' ? s.market : `${s.market} (${s.kind === 'trial' ? 'new words' : 'dry words'})`;
   // Jobs per keyword shrink so that even a full answer (every keyword at its limit) fits.
-  const per = Math.min(PER_KEYWORD, Math.floor((budget.left() + 1e-9) / (KEYWORDS.length * JOB_USD)));
+  const per = Math.min(s.limit, Math.floor((budget.left() + 1e-9) / (keywords.length * JOB_USD)));
   if (per < 1) {
     console.log(`  ${name}: skipped, Apify run budget used ($${budget.used.toFixed(2)} of $${budget.limit})`);
     markets.push({ name, jobs: 0, usd: 0, per: 0, note: 'skipped: run budget used' });
     return [];
   }
-  const urls = KEYWORDS.map((k) => `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(`"${k}"`)}&f_JT=C%2CP%2CT&f_TPR=${TPR}&sortBy=DD&geoId=${geo}`);
-  const worst = per * KEYWORDS.length * JOB_USD;
+  const urls = keywords.map((k) => `https://www.linkedin.com/jobs/search/?keywords=${encodeURIComponent(`"${k}"`)}&f_JT=C%2CP%2CT&f_TPR=${TPR}&sortBy=DD&geoId=${geo}`);
+  const worst = per * keywords.length * JOB_USD;
   try {
     const r = await apifyRun('curious_coder~linkedin-jobs-scraper', { urls, limitPerSource: per, scrapeCompany: false }, { token: env.APIFY_TOKEN });
     budget.add(Math.max(r.usd, r.items.length * JOB_USD));
@@ -106,7 +111,7 @@ if (fetching) {
     process.exit(1);
   }
 }
-if (fetching) for (const [name, geo] of Object.entries(GEOS)) if (!only || only.includes(name)) items.push(...await fetchGeo(name, geo));
+if (fetching) for (const s of planJobSearches(state, GEOS, KEYWORDS, PER_KEYWORD)) if (!only || only.includes(s.market)) items.push(...await fetchGeo(s));
 // Jobs already in the sheet, so a re-check that drops one can mark it there.
 const legacy: JobsState = await readFile('output/jobs-leads.v1.json', 'utf8').then(JSON.parse).catch(() => ({ jobs: {} }));
 const before = new Set([...Object.values(state.jobs), ...Object.values(legacy.jobs)].filter((x) => x.verdict === 'keep').map((x) => x.id));

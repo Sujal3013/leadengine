@@ -26,9 +26,9 @@ import { activityId, authorPage, dedupeKey, normUrl, type FetchIndexPosts, type 
 import { classify, type GateResult } from './gate.ts';
 import { prefilter, score } from './intent.ts';
 import { AiUnavailableError, type Llm } from './llm.ts';
-import { abroadQuery, activeLearned, deeper, learnAbroad, learnNarrowing, promise, recordOf, rememberRun, suggestPhrases, UNREAD, valueOf, weighHome, type MemoryFile } from './memory.ts';
+import { abroadQuery, activeLearned, answeredByShorter, deeper, learnAbroad, learnNarrowing, promise, recordOf, rememberRun, suggestPhrases, UNREAD, valueOf, weighHome, type MemoryFile } from './memory.ts';
 import { countryCodes, mentionedTarget, resolve, structuredSignals, targetPlaces, type Place } from './location.ts';
-import { isHomeLead, mixLeads } from './mix.ts';
+import { askKey, isHomeLead, mixLeads } from './mix.ts';
 import { isPlaceBound, keywordSetsOf, makePlan, type Plan } from './planner.ts';
 
 export interface PlanHolder { plan: Plan | null }
@@ -146,6 +146,9 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
   if (mem && d.fetch !== false) {
     const have = new Set(wantedQueries.map(phraseKey));
     wantedQueries.push(...activeLearned(mem).filter((l) => !have.has(l.phrase)).map((l) => `"${l.phrase}"`));
+    const twice = answeredByShorter(wantedQueries, mem, sentAs, (q) => wordsOf.get(phraseKey(q)));
+    for (let i = wantedQueries.length - 1; i >= 0; i--) if (twice.has(wantedQueries[i]) && !trials.has(phraseKey(wantedQueries[i]))) wantedQueries.splice(i, 1);
+    if (twice.size) log(`memory: ${twice.size} phrases not searched, a shorter one returns the same posts`);
     const worth = new Map(wantedQueries.map((q) => [q, promise(recordOf(sentAs(q), history, mem))]));
     wantedQueries.sort((a, b) => worth.get(b)! - worth.get(a)!);
     const learnedNow = activeLearned(mem).length;
@@ -367,6 +370,14 @@ export async function discover(d: DiscoverDeps): Promise<DiscoverReport> {
   for (const rec of waited) rec.verdict = rec.author_role === 'job_board_or_recruiter' ? 'job_board' : 'keep';
   const candidates = [...fresh, ...waited.map((rec) => ({ post: postFromRec(rec), rec }))];
   const isLead = (v: string) => v === 'keep' || (v === 'job_board' && dc.jobBoardLeads);
+  // One ask, one lead: the same text from a second author is the same client. Buyers' own posts first,
+  // so a recruiter's copy never takes the place of the buyer.
+  const asks = new Set(t.leads.map((l) => askKey(l.post_text)).filter(Boolean));
+  for (const kind of ['keep', 'job_board']) for (const c of candidates) {
+    const k = c.rec.verdict === kind && isLead(kind) && !byUrl.has(normalizeUrl(c.post.author.url)) ? askKey(c.rec.text) : null;
+    if (k && asks.has(k)) c.rec.verdict = 'same_ask';
+    else if (k) asks.add(k);
+  }
   const mix = mixLeads(candidates.filter((c) => isLead(c.rec.verdict) && !byUrl.has(normalizeUrl(c.post.author.url))).map((c) => c.rec),
     { home: dc.homeCountry, maxShare: dc.homeMaxShare, minLeads: dc.leadsMinPerRun });
   for (const rec of mix.hold) rec.verdict = 'over_share';
@@ -638,8 +649,37 @@ export function otherLanguage(required: string[] | null | undefined, ok: string[
   return (required ?? []).map((l) => l.trim().toLowerCase().slice(0, 2)).find((l) => l && !ok.includes(l)) ?? null;
 }
 
-/** Content verdicts where a strong ask (buyer score 60+) gets a second AI reading. */
-const SECOND_LOOK = new Set(['off_topic', 'not_buyer', 'low_score', 'other_platform']);
+/**
+ * Content verdicts where a strong ask (buyer score 60+) gets a second AI reading. The two about place
+ * and language since 17 Dec 2026: a freelance ask for a UAE project (score 85) was dropped as
+ * local_only on one reading and passed on the next.
+ */
+const SECOND_LOOK = new Set(['off_topic', 'not_buyer', 'low_score', 'other_platform', 'local_only', 'language_required']);
+
+/** The provider must be somewhere. "UAE market experience" is a skill, not a place. */
+const mustBeLocal = (g: GateResult) => g.local_provider_required && !/\b(experience|market|knowledge)\b/i.test(g.required_place ?? '');
+
+/** An agency looking for freelancers for its clients' ads: it names itself like a seller, but it is asking. */
+const agencyAsks = (g: GateResult) =>
+  g.lead_type === 'agency_partnership' && !g.self_promo && g.provider_sought === 'freelancer' && g.hire_type === 'freelance_or_project';
+
+/**
+ * Outside help is wanted. The AI's one yes/no check for it said no where its other answers said yes: of
+ * the team's 205 hand-picked requests (Nov-Dec 2026) it lost "looking for a Performance Marketer for my
+ * brand" and a paid freelance role for the US market. A score of 55+ keeps out learners and trainers
+ * (25-35 on the stored posts).
+ */
+const wantsOutside = (g: GateResult) => g.checks?.wants_outside_help === true || agencyAsks(g) ||
+  ((g.author_role === 'buyer' || g.author_role === 'hiring_company') && ['agency', 'freelancer', 'either'].includes(g.provider_sought) &&
+    !g.fulltime_job && !employeeHire(g) && !g.self_promo && g.buyer_score >= 55);
+
+/**
+ * "Looking for a marketing agency" with no word about ads: relevance 35, yet the client an agency wants
+ * (a UK maintenance company on the team's list, 12 points). Affiliate, influencer and revenue-share asks
+ * score under 45 as buyers and stay off topic.
+ */
+const wantsMarketingAgency = (g: GateResult) => g.relevance_score >= 30 && g.author_role === 'buyer' && g.buyer_score >= 45 &&
+  g.hire_type === 'agency_or_partner' && g.checks?.wants_outside_help === true && !g.other_platform_only;
 
 /**
  * What the post says, before location: a drop verdict, or null when it is a buyer's post that
@@ -661,7 +701,7 @@ export function contentVerdict(dc: Config['discovery'], g: GateResult): string |
 function asHiringLead(dc: Config['discovery'], g: GateResult, v: string | null): string | null {
   if (v !== 'permanent_job' && v !== 'hiring_off') return v;
   if (g.author_role === 'job_board_or_recruiter') return v;
-  if (g.local_provider_required && (g.required_country ?? '').trim().toUpperCase() !== dc.homeCountry) return 'local_only';
+  if (mustBeLocal(g) && (g.required_country ?? '').trim().toUpperCase() !== dc.homeCountry) return 'local_only';
   if (otherLanguage(g.languages_required, dc.okLanguages)) return 'language_required';
   if (g.other_platform_only) return 'other_platform';
   if (g.author_role === 'seller' || g.self_promo || g.lead_type === 'seller') return 'self_promo';
@@ -671,13 +711,13 @@ function asHiringLead(dc: Config['discovery'], g: GateResult, v: string | null):
 
 function baseVerdict(dc: Config['discovery'], g: GateResult): string | null {
   const s = score(g.checks, g.lead_type);
-  const outside = g.checks?.wants_outside_help === true;
+  const outside = wantsOutside(g);
   // A big company hiring an employee (full-time, or salaried on contract / fixed-term) is not a
   // client for an outside freelancer, whoever posts it (the owner, 3 Dec 2026: "MNCs hiring
   // employees for contractual roles do not count"; e.g. a Dentsu team hire).
   const mncHire = g.large_company && (g.fulltime_job || g.employment_contract) && !outside;
   return !g.is_english ? 'not_english'
-    : g.relevance_score < dc.minRelevance ? 'off_topic'
+    : g.relevance_score < dc.minRelevance && !wantsMarketingAgency(g) ? 'off_topic'
     // Influencers and marketers sharing tips: written for an audience, nobody is buying.
     : g.post_kind === 'tips_or_opinion' ? 'tips_post'
     // No gambling or illegal work, ever (owner, 3 Dec 2026). An agency that lists gambling among
@@ -691,12 +731,12 @@ function baseVerdict(dc: Config['discovery'], g: GateResult): string | null {
     // The team works remotely from India, in English and Hindi (owner, 3 Dec 2026): "an agency
     // BASED IN CAIRO", on-site roles and "Arabic-speaking" asks cannot be served.
     // A provider required in the team's own country (India) can be served.
-    : g.local_provider_required && (g.required_country ?? '').trim().toUpperCase() !== dc.homeCountry ? 'local_only'
+    : mustBeLocal(g) && (g.required_country ?? '').trim().toUpperCase() !== dc.homeCountry ? 'local_only'
     : otherLanguage(g.languages_required, dc.okLanguages) ? 'language_required'
     // Recruiters and job pages: secondary leads (a company needs the work), still checked for
     // location below; a plain drop when JOB_BOARD_LEADS=off.
     : g.author_role === 'job_board_or_recruiter' ? 'job_board'
-    : g.author_role === 'seller' || g.self_promo || g.lead_type === 'seller' ? 'self_promo'
+    : (g.author_role === 'seller' && !agencyAsks(g)) || g.self_promo || g.lead_type === 'seller' ? 'self_promo'
     : g.author_role === 'job_seeker' ? 'not_buyer'
     // The ads work is on another platform only (a headhunter's LinkedIn Ads job scored
     // "hot 12" on a re-judge, 26 Nov): not the Meta ads service.

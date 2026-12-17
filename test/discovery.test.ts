@@ -544,3 +544,20 @@ test('NO_JOBS_FROM: who counts as a job, and where it is', async () => {
   const rec = (verdict: string, country: string) => ({ query: 'q', verdict, country, lead_id: 1, fetched_at: '2026-12-15' }) as any;
   assert.equal(queryHistory([rec('hiring_lead', 'IN'), rec('keep', 'IN'), rec('hiring_lead', 'AE')], ['IN']).get('q')!.leads, 2, 'an Indian job is no credit to its phrase');
 });
+
+test('an answer word outside the list does not lose the post', async () => {
+  const { GateSchema } = await import('../src/discovery/gate.ts');
+  assert.equal(GateSchema.shape.engagement.parse('agency or freelance'), 'unclear');
+  assert.equal(GateSchema.shape.engagement.parse('agency'), 'agency');
+});
+
+test('the lists of allowed words reach Claude as rules, not only as text', async () => {
+  const { strictFormat } = await import('../src/discovery/llm.ts');
+  const { GateSchema } = await import('../src/discovery/gate.ts');
+  const { JobSchema } = await import('../src/jobs/rules.ts');
+  const gate = strictFormat(GateSchema).schema as any, job = strictFormat(JobSchema).schema as any;
+  assert.deepEqual(gate.properties.engagement.enum, ['agency', 'freelance', 'fulltime', 'advice', 'unclear']);
+  for (const k of ['author_role', 'signal', 'provider_sought', 'post_kind', 'hire_type', 'restricted_business', 'urgency', 'lead_type']) assert.ok(gate.properties[k].enum.length > 2, k);
+  for (const k of ['employer_type', 'engagement', 'primary_role', 'hire_type', 'restricted_business', 'paid_ads_share']) assert.ok(job.properties[k].enum.length > 2, k);
+  assert.equal(gate.properties.reason.enum, undefined);
+});
