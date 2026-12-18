@@ -555,7 +555,7 @@ The **Location Evidence** column shows every vote, plus `post:AE` when the work'
 | `repeat_author` | a buyer already in the workbook (one lead per person; a newer qualifying post replaces the older one on the lead) |
 | `off_topic` | the whole post is about something else (relevance below `MIN_RELEVANCE`) |
 | `hiring_off` · `pain_off` | a hiring or pain signal while `HIRING_LEADS` / `PAIN_LEADS` is `off` |
-| `hiring_lead` | `HIRING_LEADS=secondary`: the author's own company hires an employee for the work. A secondary lead (Priority `3 - Hiring`, Sheet tab "Hiring Leads (in-house)", database category `hiring`), to be pitched a freelancer or agency instead of a hire. Recruiters' and jobs pages' roles stay `permanent_job`; on-site elsewhere, another language or another ad platform are dropped as for buyers; big companies' salaried hires stay `mnc_salaried` |
+| `hiring_lead` | `HIRING_LEADS=secondary`: the author's own company hires an employee for the work. A secondary lead (Priority `3 - Hiring`, Sheet tab "Leads" since 18 Dec 2026, "Hiring Leads (in-house)" before, database category `hiring`), to be pitched a freelancer or agency instead of a hire. Recruiters' and jobs pages' roles stay `permanent_job`; on-site elsewhere, another language or another ad platform are dropped as for buyers; big companies' salaried hires stay `mnc_salaried` |
 | `no_jobs_country` | a job posting (someone would join as an employee) from a `NO_JOBS_FROM` country; freelance and agency asks from there stay leads |
 | `over_share` | a good lead from India beyond its share of the run (`HOME_MAX_SHARE`): waits in the Posts tab and is considered again by the next run while it is fresh enough |
 | `same_ask` | the same request as another lead, posted by a second author (the person and the company page): one client, one lead |
@@ -611,7 +611,7 @@ page, or if the lookup fails, the qualifying post is used. `LAST_POST_LOOKUP=off
 | `HOME_MAX_SHARE`, `LEADS_MIN_PER_RUN` | 0, 11 | leads from India (`HOME_COUNTRY`). `0` (owner, 17 Dec 2026, the team finds Indian leads by hand): none at all. Posts and jobs from India are `excluded_location`, also when only the post shows the business is there; every phrase is searched without the India words; Indian leads no longer count for a phrase. Above 0 (16-17 Dec: 0.4): India fills at most this share of a run's post leads, unless the run would end below `LEADS_MIN_PER_RUN`; the rest wait (`over_share`). `1` = no limit |
 | `OK_LANGUAGES` | `en,hi` | languages a post or job may require; another required language is `language_required`. A post that needs the provider in a given place is `local_only` |
 | `GAMBLING_MIXED` | drop | gambling or illegal work is always `restricted_business`; `keep` lets through agencies that only list gambling among many client sectors |
-| `JOB_BOARD_LEADS` | on | a recruiter's or jobs page's post that passes the checks (not from an excluded country, not a big company's salaried hire) is a secondary lead: verdict `job_board`, Priority "2 - Job board", own sheet tab "Job Board Leads" |
+| `JOB_BOARD_LEADS` | on | a recruiter's or jobs page's post that passes the checks (not from an excluded country, not a big company's salaried hire) is a secondary lead: verdict `job_board`, Priority "2 - Job board", in the sheet's "Leads" tab since 18 Dec 2026 (own tab "Job Board Leads" before) |
 | `APIFY_RUN_BUDGET_USD` | 2 | Apify money one complete run may spend: posts, author lookups, latest posts and jobs. A call starts only when its worst case fits; the rest waits for the next run. `daily.sh` shares one budget between its steps through `APIFY_RUN_BUDGET_FILE` |
 
 **The search learns from its runs** (`src/discovery/memory.ts`, since 15 Dec 2026). Each workbook has a
@@ -1031,7 +1031,7 @@ node src/jobs/run.ts --rejudge     # judge every stored job again with today's r
 | Judge | Claude Haiku: employer type, engagement, main role, language, country, first DM. Rules in `src/jobs/rules.ts` (tested) |
 | Verdicts | `keep` · `repeat_company` (a company already kept: one company is one DM) · `recruiter` · `fulltime` · `internship` · `off_topic` · `excluded_location` · `unclassified` |
 | Store | `output/jobs-leads.json`: every job judged (with the raw job), so none is paid for twice, plus `marks` (what was last written to a row's Fit cell) |
-| Sheet | **Jobs - Freelance & Contract** (keeps, Fit Strong / Possible), **Jobs - Filtered Out** (everything dropped, with "Dropped Because") |
+| Sheet | Job leads in **Leads** since 18 Dec 2026 (Priority "4 - LinkedIn job", Fit in "Tier", Job Link as the post link, "Poster Profile" / "Company LinkedIn" appended; `run.sh` passes `--leads-later` so the sync step sends them with the post leads). Earlier ones stay in **Jobs - Freelance & Contract** (keeps, Fit Strong / Possible). **Jobs - Filtered Out** (everything dropped, with "Dropped Because") |
 
 Rows that a stricter re-check no longer keeps are **marked** in the Fit column ("Weak - skip
 (…)"), never deleted. Rows kept by the first, looser check of 3 Nov 2026 that were never

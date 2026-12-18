@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { addLeads } from '../src/enrichment/engine.ts';
 import type { JobsState } from '../src/jobs/rules.ts';
-import { JOBS_FILTERED_TAB, JOBS_TAB, jobRows, searchLabel, SentLog, syncJobs, syncWorkbook, workbookRows, type SheetConfig } from '../src/sheet/gsheet.ts';
+import { HIRING_TAB, JOB_BOARD_TAB, JOB_LEAD_PRIORITY, JOBS_FILTERED_TAB, JOBS_TAB, jobRows, jobsInLeads, leadTabs, searchLabel, SentLog, syncJobs, syncWorkbook, workbookRows, type SheetConfig, type WorkbookRows } from '../src/sheet/gsheet.ts';
 import { MemoryStore, type Tables } from '../src/storage/store.ts';
 
 /** A stand-in for the Apps Script web app: keyed rows per tab, appended at the bottom. */
@@ -162,4 +162,48 @@ test('job rows: the first tracked sync leaves out jobs judged more than 24 h bef
   state.jobs['8'] = { id: '8', verdict: 'recruiter', reason: 'staffing · contract · role:ads · GB · ads:main', at: '2026-11-01T10:00:00Z', raw: { id: 8 } };
   s.bodies.length = 0;
   assert.deepEqual(await syncJobs(cfg, state, sent, { now: new Date('2026-12-14T12:00:00Z') }), { keeps: 0, filtered: 1 });
+});
+
+test('one tab (18 Dec 2026): job board and in-house rows found since go to Leads; older ones and ones their tab has stay there', () => {
+  const row = (k: string, priority: string) => ({ 'Lead Key': k, Priority: priority, Name: k });
+  const w: WorkbookRows = {
+    leads: [row('buyer', '1 - Buyer')], agency: [], posts: [],
+    jobBoard: [row('jb-old', '2 - Job board'), row('jb-new', '2 - Job board'), row('jb-sent', '2 - Job board')],
+    hiring: [row('h-new', '3 - Hiring')],
+    foundAt: new Map([['buyer', '2026-12-18T04:00:00Z'], ['jb-old', '2026-12-17T04:00:00Z'], ['jb-new', '2026-12-18T04:00:00Z'], ['jb-sent', '2026-12-18T01:00:00Z'], ['h-new', '2026-12-18T16:00:00Z']]),
+  };
+  const { leads, old } = leadTabs(w, (tab, k) => tab === JOB_BOARD_TAB && k === 'jb-sent');
+  assert.deepEqual(leads.map((r) => r['Lead Key']), ['buyer', 'jb-new', 'h-new']);
+  assert.deepEqual(old.map(([tab, rows]) => [tab, rows.map((r) => r['Lead Key'])]), [[JOB_BOARD_TAB, ['jb-old', 'jb-sent']], [HIRING_TAB, []]]);
+});
+
+test('one tab (18 Dec 2026): a job lead judged since goes to Leads in its columns; older ones stay in the jobs tab; --leads-later leaves Leads out', async () => {
+  const state = jobsState();
+  state.jobs['5'] = {
+    id: '5', verdict: 'keep', reason: 'direct_company · contract · role:ads · AU · ads:main', at: '2026-12-18T04:10:00Z', raw: { id: 5, link: 'https://www.linkedin.com/jobs/view/5?trk=x' },
+    row: { 'Added On': '2026-12-18 09:40', Status: '', Fit: 'Strong', Language: 'en', 'Job Title': 'Meta ads contractor', Company: 'Roo Co', 'Company Type': 'Brand / company', Country: 'AU', Engagement: 'contract', Remote: 'yes', 'Posted At': '2026-12-17', 'Who To DM': 'Sam (CMO)', 'Poster Profile': 'https://linkedin.com/in/sam', 'Company LinkedIn': 'https://linkedin.com/company/roo', 'Email (in job post)': 'jobs@roo.co', Need: 'Run Meta ads for our store', 'First DM': 'Hi Sam', 'Job Link': 'https://www.linkedin.com/jobs/view/5', 'Job Key': '5' },
+  };
+  const s = fakeSheet();
+  const cfg: SheetConfig = { url: 'u', secret: 's3cret', fetchImpl: s.fetchImpl };
+  const sent = new SentLog(null);
+  await sent.flag('jobs-baseline'); // a sheet already tracked (13 Dec)
+  const now = new Date('2026-12-18T05:00:00Z');
+  assert.deepEqual(await syncJobs(cfg, state, sent, { now, leads: false }), { keeps: 1, filtered: 1 });
+  assert.deepEqual(s.bodies.map((b) => b.sheet), [JOBS_TAB, JOBS_FILTERED_TAB]);
+  assert.deepEqual(s.bodies[0].rows.map((r: any) => r['Job Key']), ['2']); // judged 13 Dec: stays
+
+  s.bodies.length = 0;
+  assert.deepEqual(await syncJobs(cfg, state, sent, { now }), { keeps: 1, filtered: 0 });
+  const b = s.bodies.find((x) => x.sheet === 'Leads');
+  assert.equal(b.key, 'Lead Key');
+  assert.equal(b.clearHighlight, false); // the post leads' sync owns the Leads highlight
+  assert.ok(b.headers.includes('Poster Profile') && b.headers.includes('Status'));
+  const r = b.rows[0];
+  assert.deepEqual([r['Lead Key'], r.Priority, r.Tier, r.Name, r['Company Name'], r.Country, r['Email(s)'], r['Post Age (days)'], r['Added On'], r.Search],
+    ['https://www.linkedin.com/jobs/view/5', JOB_LEAD_PRIORITY, 'Strong', 'Sam (CMO)', 'Roo Co', 'AU', 'jobs@roo.co', 1, '2026-12-18 09:40', 'LinkedIn Jobs']);
+  assert.equal(r.Content, 'Meta ads contractor: Run Meta ads for our store');
+  assert.equal(r.Why, 'Brand / company · contract · remote · en');
+  // The re-check marks find it in Leads by its key, also once it has no row.
+  delete state.jobs['5'].row;
+  assert.deepEqual([...jobsInLeads(state, (k) => sent.knows('Leads', k))], [['5', 'https://www.linkedin.com/jobs/view/5']]);
 });

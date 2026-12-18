@@ -121,7 +121,9 @@ do_posts() {
 }
 do_jobs() {
   # LinkedIn's job search takes the window in seconds (f_TPR=r43200 = 12 h).
-  step jobs node src/jobs/run.ts "r$(( $(date +%s) - JOBS_FROM ))" --input="$INPUT" && mark_done jobs
+  # --leads-later: the job leads go to the Sheet's Leads tab with the post leads in the sync step
+  # (18 Dec 2026), so that step's new-row highlight shows both.
+  step jobs node src/jobs/run.ts "r$(( $(date +%s) - JOBS_FROM ))" --input="$INPUT" --leads-later && mark_done jobs
 }
 do_sync() { step sync node src/cli.ts sync; }
 

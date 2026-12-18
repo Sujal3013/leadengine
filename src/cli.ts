@@ -37,7 +37,7 @@ import { addLead, indexCandidates, nextDueAt, tick } from './enrichment/engine.t
 import { jobLeadRows, PgLeadsDb, postLeadRows, syncLeadsDb, type LeadRow } from './db/leads-db.ts';
 import { marksToSend, type JobsState } from './jobs/rules.ts';
 import { SHEET_COPY, SheetCopy } from './sheet/copy.ts';
-import { AGENCY_TAB, type SyncResult, headersOf, HIRING_TAB, JOB_BOARD_TAB, JOB_KEEP, JOB_KEY, JOBS_FILTERED_TAB, JOBS_TAB, jobRows, LEAD_HEADERS, LEAD_KEEP, POST_HEADERS, POST_KEEP, searchLabel, SENT_FILE, SentLog, stamp, syncJobs, syncWorkbook, workbookRows, type SheetConfig } from './sheet/gsheet.ts';
+import { AGENCY_TAB, type SyncResult, headersOf, JOB_KEEP, JOB_KEY, JOBS_FILTERED_TAB, JOBS_TAB, jobRows, jobsInLeads, jobTabs, LEAD_HEADERS, leadHeaders, leadTabs, LEAD_KEEP, POST_HEADERS, POST_KEEP, searchLabel, SENT_FILE, SentLog, stamp, syncJobs, syncWorkbook, workbookRows, type SheetConfig } from './sheet/gsheet.ts';
 import { leadViews } from './enrichment/report.ts';
 import type { DiscoverReport } from './discovery/discover.ts';
 import { leadView } from './storage/layout.ts';
@@ -123,7 +123,7 @@ async function syncSheet(cfg: SheetConfig, paths: string[], full = false, jobs =
   // Job rows go here too (not only from the jobs step), so the ones a failed Sheet call left out arrive now.
   if (jobs) {
     out.jobs = await syncJobs(cfg, await readJobs(), sent);
-    console.log(`google sheet <- jobs: "${JOBS_TAB}" ${out.jobs.keeps} new, "${JOBS_FILTERED_TAB}" ${out.jobs.filtered} new`);
+    console.log(`google sheet <- jobs: job leads ${out.jobs.keeps} new (Leads), "${JOBS_FILTERED_TAB}" ${out.jobs.filtered} new`);
   } else console.log('google sheet: job rows left out (--no-jobs)');
   console.log('google sheet: new rows are at the bottom of each tab, highlighted yellow; the "Sync Log" tab lists the row numbers of every sync');
   return out;
@@ -180,22 +180,38 @@ async function syncCopy(paths: string[]) {
     n.updated += r.updated;
     return r.added;
   };
+  // The rows each old tab had before this sync (read once: asked for every row).
+  const had = new Map<string, Set<string>>();
+  const keysOf = (tab: string, key: string) => {
+    let s = had.get(tab);
+    if (!s) had.set(tab, s = new Set(copy.keys(tab, key)));
+    return s;
+  };
   for (const path of paths) {
     const store = new XlsxStore({ path });
     const w = workbookRows(await store.load(), label(store, path), now, 'found');
-    n.leads += put('Leads', 'Lead Key', LEAD_HEADERS, w.leads, LEAD_KEEP);
+    // As in the Google Sheet: job board and in-house rows found since 18 Dec 2026 go to Leads,
+    // the older ones stay in their tabs (ONE_TAB_FROM).
+    const tabs = leadTabs(w, (tab, k) => keysOf(tab, 'Lead Key').has(k));
+    n.leads += put('Leads', 'Lead Key', LEAD_HEADERS, tabs.leads, LEAD_KEEP);
     n.leads += put(AGENCY_TAB, 'Lead Key', LEAD_HEADERS, w.agency, LEAD_KEEP);
-    n.leads += put(JOB_BOARD_TAB, 'Lead Key', LEAD_HEADERS, w.jobBoard, LEAD_KEEP);
-    n.leads += put(HIRING_TAB, 'Lead Key', LEAD_HEADERS, w.hiring, LEAD_KEEP);
+    for (const [tab, rows] of tabs.old) n.leads += put(tab, 'Lead Key', LEAD_HEADERS, rows, LEAD_KEEP);
     n.posts += put('Posts', 'Post URL', POST_HEADERS, w.posts, POST_KEEP);
   }
   const state = await readJobs();
   const j = jobRows(state);
-  n.jobs += put(JOBS_TAB, JOB_KEY, headersOf(j.keeps), j.keeps, JOB_KEEP);
+  const jt = jobTabs(state, j.keeps, (k) => keysOf(JOBS_TAB, JOB_KEY).has(k), now);
+  n.jobs += put(JOBS_TAB, JOB_KEY, headersOf(jt.old), jt.old, JOB_KEEP);
+  n.jobs += put('Leads', 'Lead Key', leadHeaders(jt.leads), jt.leads, LEAD_KEEP);
   n.filtered += put(JOBS_FILTERED_TAB, JOB_KEY, headersOf(j.filtered), j.filtered, JOB_KEEP);
-  // Job leads a later re-check dropped stay, marked, as in the Google Sheet.
+  // Job leads a later re-check dropped stay, marked, as in the Google Sheet: "Fit" in their old
+  // tab, "Tier" in Leads.
   const marks = marksToSend(copy.keys(JOBS_TAB, JOB_KEY), state.jobs).map((m) => ({ [JOB_KEY]: m.id, Fit: m.fit }));
   put(JOBS_TAB, JOB_KEY, [JOB_KEY, 'Fit'], marks, []);
+  const leadKeys = new Set(copy.keys('Leads', 'Lead Key'));
+  const inLeads = jobsInLeads(state, (k) => leadKeys.has(k));
+  const leadMarks = marksToSend(inLeads.keys(), state.jobs).map((m) => ({ 'Lead Key': inLeads.get(m.id), Tier: m.fit }));
+  put('Leads', 'Lead Key', ['Lead Key', 'Tier'], leadMarks, []);
   copy.log(COPY_LOG, [stamp(now), n.leads, n.posts, n.jobs, n.filtered, n.updated, paths.length]);
   await copy.save();
   console.log(`sheet copy <- ${copy.path}: ${n.leads} new leads, ${n.posts} new posts, ${n.jobs} new job leads, ${n.filtered} new filtered jobs, ${n.updated} rows updated`);

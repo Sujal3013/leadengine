@@ -68,7 +68,7 @@ There is no web frontend, no server and no database.
 5. **Enrichment engine** — email/phone waterfall with free sources, BetterContact →
    FullEnrich, Twilio validation, retries, caps, circuit breaker (built and tested; idle now).
 6. **Storage** — one Excel workbook per search in `output/`, atomic saves, human columns kept.
-7. **Google Sheet mirror** — Leads, Agency Partnership, Posts, Jobs - Freelance & Contract,
+7. **Google Sheet mirror** — Leads (since 18 Dec 2026 also job board, in-house and LinkedIn job leads), Agency Partnership, Posts, Jobs - Freelance & Contract (rows before 18 Dec),
    Jobs - Filtered Out, Sync Log; new rows highlighted yellow; Status column for the team.
 8. **Measurement tools** — per-query scorecard, prefilter evaluation, Apify usage check.
 

@@ -3,10 +3,14 @@
 // store; the Google Sheet is where people read and share the results.
 //
 //   Leads      every lead from every search: "Added On", "Search" + the business columns,
-//              and "Status" for the team to fill (Contacted / Replied / Meeting / Client)
+//              and "Status" for the team to fill (Contacted / Replied / Meeting / Client).
+//              Since 18 Dec 2026 also job board posts, in-house hires and LinkedIn job leads
+//              (owner: one tab to work from; "Priority" tells them apart)
 //   Agency Partnership   the same, for agencies asking for a media buyer for their clients
 //   Posts      every post judged, with its verdict and reason
-//   Jobs - Freelance & Contract / Jobs - Filtered Out   LinkedIn job leads and the jobs the rules dropped
+//   Jobs - Filtered Out   the LinkedIn jobs the rules dropped
+//   Job Board Leads / Hiring Leads (in-house) / Jobs - Freelance & Contract   the rows found
+//              before 18 Dec 2026: they stay where they are (nothing is moved or deleted)
 //   Sync Log   one line per sync: which rows are new
 //
 // New rows are appended at the bottom and highlighted; known rows are updated in place.
@@ -19,7 +23,7 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { indexCandidates } from '../enrichment/engine.ts';
 import { JOB_WHY, type Judged, type JobsState } from '../jobs/rules.ts';
-import { HIRING_PRIORITY, LEADS_VIEW, leadView } from '../storage/layout.ts';
+import { ageDays, HIRING_PRIORITY, LEADS_VIEW, leadView } from '../storage/layout.ts';
 import type { Tables } from '../storage/store.ts';
 
 export interface SheetConfig { url: string; secret: string; fetchImpl?: typeof fetch }
@@ -61,6 +65,44 @@ export const JOB_KEY = 'Job Key';
 export const LEAD_KEEP = ['Added On', 'Search', 'Status'];
 export const POST_KEEP = ['Fetched At', 'Search', 'Status'];
 export const JOB_KEEP = ['Added On', 'Status'];
+
+/**
+ * One tab for every lead (owner, 18 Dec 2026: the job board, in-house and LinkedIn job rows
+ * "filling in separate sheets" go to Leads). A row found before this moment, or one its old tab
+ * already has, stays in that tab and is updated there, so no lead is in two tabs and none is
+ * moved or deleted. Found after it: Leads.
+ */
+export const ONE_TAB_FROM = '2026-12-18T00:00:00Z';
+const foundBefore = (at: string | undefined) => !!at && Date.parse(at) < Date.parse(ONE_TAB_FROM);
+/** Splits rows into the ones that stay in their old tab and the ones for Leads. */
+export function splitOld(rows: Row[], key: string, inOldTab: (k: string) => boolean, foundAt: (r: Row) => string | undefined): { old: Row[]; moved: Row[] } {
+  const old: Row[] = [], moved: Row[] = [];
+  for (const r of rows) (inOldTab(String(r[key])) || foundBefore(foundAt(r)) ? old : moved).push(r);
+  return { old, moved };
+}
+
+/** A LinkedIn job lead in the Leads tab: after the buyers' asks (1), job boards (2) and in-house hires (3). */
+export const JOB_LEAD_PRIORITY = '4 - LinkedIn job';
+/** The job's own columns the Leads tab has no place for, appended at its end. */
+export const JOB_LEAD_EXTRA = ['Poster Profile', 'Company LinkedIn'];
+/** A job lead's key in the Leads tab: its LinkedIn link, as a post lead's is its post link. */
+export const jobLeadKey = (row: Row) => String(row['Job Link'] ?? '') || `job:${row[JOB_KEY]}`;
+
+/** A job lead's saved row (src/jobs/run.ts) in the Leads tab's columns. "Tier" holds its Fit. */
+export function jobLeadRow(row: Row, now: Date): Row {
+  const s = (k: string) => String(row[k] ?? '');
+  return {
+    'Added On': s('Added On') || stamp(now), Search: 'LinkedIn Jobs', Status: '',
+    'LinkedIn Post Link': s('Job Link'), Content: [s('Job Title'), s('Need')].filter(Boolean).join(': '),
+    Country: s('Country'), 'Email(s)': s('Email (in job post)'), 'Phone Number(s)': '',
+    Name: s('Who To DM'), 'Company Name': s('Company'), 'Last LinkedIn Post Link': '',
+    Tier: s('Fit'), 'Looking For': s('Engagement'), 'Lead Type': 'linkedin_job', 'Intent Points': '',
+    Why: [s('Company Type'), s('Engagement'), row.Remote ? 'remote' : '', s('Language')].filter(Boolean).join(' · '),
+    'First DM': s('First DM'), Priority: JOB_LEAD_PRIORITY, 'Post Age (days)': ageDays(s('Posted At'), now) ?? '',
+    'Poster Profile': s('Poster Profile'), 'Company LinkedIn': s('Company LinkedIn'),
+    [LEAD_KEY]: jobLeadKey(row),
+  };
+}
 /** What the Sheet has already accepted (SentLog), next to the workbooks. */
 export const SENT_FILE = 'sheet-sent.json';
 
@@ -143,6 +185,8 @@ export class SentLog {
 
   /** A one-time step already done (stored next to the rows, under a name no tab uses). */
   has(flag: string): boolean { return `#${flag}` in this.seen; }
+  /** Whether `tab` has ever accepted the row with this key. */
+  knows(tab: string, key: string): boolean { return `${tab}|${key}` in this.seen; }
   async flag(flag: string): Promise<void> {
     this.seen[`#${flag}`] = new Date().toISOString();
     if (this.file) await writeFile(this.file, JSON.stringify(this.seen));
@@ -176,7 +220,8 @@ const ist = (iso: unknown) => {
   return iso && !Number.isNaN(d.getTime()) ? stamp(d) : '';
 };
 
-export interface WorkbookRows { leads: Row[]; agency: Row[]; jobBoard: Row[]; hiring: Row[]; posts: Row[] }
+/** `foundAt`: when each lead was found, by Lead Key (which tab a job board / in-house row goes to). */
+export interface WorkbookRows { leads: Row[]; agency: Row[]; jobBoard: Row[]; hiring: Row[]; posts: Row[]; foundAt: Map<string, string> }
 
 /**
  * One workbook's rows for the Sheet's tabs. "Added On" is when the row reaches the Google Sheet
@@ -186,6 +231,7 @@ export interface WorkbookRows { leads: Row[]; agency: Row[]; jobBoard: Row[]; hi
 export function workbookRows(t: Tables, search: string, now: Date, addedOn: 'sync' | 'found' = 'sync'): WorkbookRows {
   const idx = indexCandidates(t);
   const dup = new Set(t.fields.filter((f) => f.state === 'duplicate').map((f) => f.lead_id));
+  const foundAt = new Map<string, string>();
   // Oldest first, so the newest lead lands lowest in the sheet.
   const all = t.leads
     .filter((l) => !dup.has(l.id))
@@ -195,10 +241,12 @@ export function workbookRows(t: Tables, search: string, now: Date, addedOn: 'syn
       const row: Row = { 'Added On': (addedOn === 'found' && ist(l.created_at)) || stamp(now), Search: search, Status: '' };
       for (const c of LEADS_VIEW) row[c.h] = v[c.k] ?? '';
       row[LEAD_KEY] = l.post_url || l.linkedin_url;
+      foundAt.set(String(row[LEAD_KEY]), l.created_at);
       return row;
     });
-  // Job boards are secondary leads (owner, 3 Dec 2026): their own tab, after the buyers'.
-  // In-house hires (HIRING_LEADS=secondary) get theirs too, after both.
+  // Job boards are secondary leads (owner, 3 Dec 2026), in-house hires (HIRING_LEADS=secondary)
+  // a third kind. They had their own tabs until 18 Dec 2026; the syncs send the ones found since
+  // to Leads (ONE_TAB_FROM), so they are kept apart here.
   const jobBoard = all.filter((r) => r.Priority === '2 - Job board');
   const hiring = all.filter((r) => r.Priority === HIRING_PRIORITY);
   const buyers = all.filter((r) => r.Priority !== '2 - Job board' && r.Priority !== HIRING_PRIORITY);
@@ -215,8 +263,46 @@ export function workbookRows(t: Tables, search: string, now: Date, addedOn: 'syn
       'Author Role': p.author_role ?? '', 'Looking For': p.provider_sought ?? '', Need: p.need ?? '', Reason: p.reason ?? '',
       'Post Text': String(p.text ?? '').slice(0, MAX_TEXT), Query: p.query,
     }));
-  return { leads, agency, jobBoard, hiring, posts };
+  return { leads, agency, jobBoard, hiring, posts, foundAt };
 }
+
+/**
+ * What goes where: `leads` for the Leads tab (buyers, then the job board and in-house rows found
+ * since ONE_TAB_FROM), `old` for the rows that stay in their old tab. `inOld(tab, key)`: whether
+ * that tab already has the row (the SentLog for the Google Sheet, the file itself for the copy).
+ */
+export function leadTabs(w: WorkbookRows, inOld: (tab: string, key: string) => boolean): { leads: Row[]; old: [string, Row[]][] } {
+  const leads = [...w.leads];
+  const old: [string, Row[]][] = [];
+  for (const [tab, rows] of [[JOB_BOARD_TAB, w.jobBoard], [HIRING_TAB, w.hiring]] as const) {
+    const s = splitOld(rows, LEAD_KEY, (k) => inOld(tab, k), (r) => w.foundAt.get(String(r[LEAD_KEY])));
+    leads.push(...s.moved);
+    old.push([tab, s.old]);
+  }
+  return { leads, old };
+}
+
+/** Job leads: `leads` in the Leads tab's columns, `old` (their saved rows) for "Jobs - Freelance & Contract". */
+export function jobTabs(state: JobsState, keeps: Row[], inOld: (key: string) => boolean, now: Date): { leads: Row[]; old: Row[] } {
+  const s = splitOld(keeps, JOB_KEY, inOld, (r) => state.jobs[String(r[JOB_KEY])]?.at);
+  return { leads: s.moved.map((r) => jobLeadRow(r, now)), old: s.old };
+}
+
+/**
+ * Job ids whose lead row is in the Leads tab, with its key there, for the re-check marks ("Weak -
+ * skip" in "Tier"). The key also comes from the raw job, for a job a re-check left without a row.
+ */
+export function jobsInLeads(state: JobsState, inLeads: (key: string) => boolean): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const j of Object.values(state.jobs)) {
+    const key = jobLeadKey({ 'Job Link': j.row?.['Job Link'] || String(j.raw?.link ?? '').split('?')[0], [JOB_KEY]: j.id });
+    if (inLeads(key)) out.set(j.id, key);
+  }
+  return out;
+}
+
+/** The Leads tab's columns for a set of rows: the job columns only when a job lead is among them. */
+export const leadHeaders = (rows: Row[]) => rows.some((r) => r.Priority === JOB_LEAD_PRIORITY) ? [...LEAD_HEADERS, ...JOB_LEAD_EXTRA] : LEAD_HEADERS;
 
 /** A dropped job, in plain words, so a person can check the filter and pick any worth a DM after all. */
 function filteredJobRow(x: Judged): Row {
@@ -251,7 +337,8 @@ export function headersOf(rows: Row[]): string[] {
  * Job leads and dropped jobs to the Sheet: only rows the Sheet has not accepted yet (SentLog),
  * so jobs judged in a run whose Sheet call failed reach it on the next sync. `all` sends every row.
  */
-export async function syncJobs(cfg: SheetConfig, state: JobsState, sent: SentLog, opts: { all?: boolean; now?: Date } = {}): Promise<{ keeps: number; filtered: number }> {
+export async function syncJobs(cfg: SheetConfig, state: JobsState, sent: SentLog, opts: { all?: boolean; now?: Date; leads?: boolean } = {}): Promise<{ keeps: number; filtered: number }> {
+  const now = opts.now ?? new Date();
   const { keeps, filtered } = jobRows(state);
   // One-time start of job tracking (13 Dec 2026). Before it, each jobs run sent only its own jobs
   // and nothing was recorded, so the Mac's 4,470 stored jobs would all look unsent and ~4,000 old
@@ -259,27 +346,33 @@ export async function syncJobs(cfg: SheetConfig, state: JobsState, sent: SentLog
   // count as handled by the old code (all of them are in the local copy). A fresh state (GitHub)
   // has only new jobs, so nothing is skipped there.
   if (!sent.has('jobs-baseline')) {
-    const cutoff = (opts.now ?? new Date()).getTime() - 24 * 3_600_000;
+    const cutoff = now.getTime() - 24 * 3_600_000;
     const old = new Set(Object.values(state.jobs).filter((x) => Date.parse(x.at) < cutoff).map((x) => x.id));
     const isOld = (r: Row) => old.has(String(r[JOB_KEY]));
     await sent.mark(JOBS_TAB, JOB_KEY, keeps.filter(isOld), JOB_KEEP);
     await sent.mark(JOBS_FILTERED_TAB, JOB_KEY, filtered.filter(isOld), JOB_KEEP);
     await sent.flag('jobs-baseline');
   }
-  const send = async (tab: string, rows: Row[]) => {
-    const todo = opts.all ? rows : sent.changed(tab, JOB_KEY, rows, JOB_KEEP);
-    const headers = headersOf(rows);
+  const send = async (tab: string, rows: Row[], key = JOB_KEY, keep = JOB_KEEP, headers = headersOf(rows), clear = true) => {
+    const todo = opts.all ? rows : sent.changed(tab, key, rows, keep);
     let added = 0;
     for (let i = 0; i < todo.length; i += POSTS_PER_REQUEST) {
       const chunk = todo.slice(i, i + POSTS_PER_REQUEST);
       // Later chunks belong to the same sync: they keep the first chunk's highlight.
-      const r = await call(cfg, { action: 'upsert', sheet: tab, key: JOB_KEY, headers, rows: chunk, keepIfSet: JOB_KEEP, clearHighlight: i === 0 });
-      await sent.mark(tab, JOB_KEY, chunk, JOB_KEEP);
+      const r = await call(cfg, { action: 'upsert', sheet: tab, key, headers, rows: chunk, keepIfSet: keep, clearHighlight: clear && i === 0 });
+      await sent.mark(tab, key, chunk, keep);
       added += r.added;
     }
     return added;
   };
-  return { keeps: await send(JOBS_TAB, keeps), filtered: await send(JOBS_FILTERED_TAB, filtered) };
+  // Job leads found since ONE_TAB_FROM go to Leads, after the post leads; the older ones are
+  // updated where they are. Leads keeps its highlight: the post leads' sync clears it.
+  // `leads: false` (the jobs step of run.sh): the sync step right after sends them, so the
+  // highlight it clears on Leads is not theirs.
+  const tabs = jobTabs(state, keeps, (k) => sent.knows(JOBS_TAB, k), now);
+  let kept = await send(JOBS_TAB, tabs.old);
+  if (opts.leads !== false) kept += await send('Leads', tabs.leads, LEAD_KEY, LEAD_KEEP, leadHeaders(tabs.leads), false);
+  return { keeps: kept, filtered: await send(JOBS_FILTERED_TAB, filtered) };
 }
 
 /** Push one workbook's leads and posts to the Google Sheet. `first` = the first workbook of this sync: it clears the previous sync's highlight. */
@@ -288,7 +381,10 @@ export async function syncWorkbook(cfg: SheetConfig, t: Tables, search: string, 
   const first = opts.first ?? true;
   const sent = opts.sent ?? new SentLog(null);
   const added = stamp(now);
-  const { leads, agency, jobBoard, hiring, posts } = workbookRows(t, search, now);
+  const w = workbookRows(t, search, now);
+  const { agency, posts } = w;
+  // Job board and in-house rows found since 18 Dec 2026 join the buyers in Leads (ONE_TAB_FROM).
+  const { leads, old } = leadTabs(w, (tab, k) => sent.knows(tab, k));
   // Status is the team's column: written empty once, never overwritten.
   const upsertLeads = async (sheet: string, all: Record<string, unknown>[], always: boolean) => {
     const rows = sent.changed(sheet, LEAD_KEY, all, LEAD_KEEP);
@@ -301,7 +397,7 @@ export async function syncWorkbook(cfg: SheetConfig, t: Tables, search: string, 
   };
   const lr = await upsertLeads('Leads', leads, true);
   const tabs: SyncResult['tabs'] = {};
-  for (const [tab, rows] of [[AGENCY_TAB, agency], [JOB_BOARD_TAB, jobBoard], [HIRING_TAB, hiring]] as const) {
+  for (const [tab, rows] of [[AGENCY_TAB, agency], ...old] as [string, Row[]][]) {
     const r = rows.length ? await upsertLeads(tab, rows, false) : null;
     if (r?.added) tabs[tab] = { added: r.added, rows: range(r.firstNewRow, r.lastNewRow) };
   }

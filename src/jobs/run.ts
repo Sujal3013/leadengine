@@ -6,11 +6,13 @@
 //   node src/jobs/run.ts [r86400|r604800]      last 24h (default) or last week
 //
 // State: output/jobs-leads.json (every job judged, so none is paid for twice).
-// Sheet: tab "Jobs - Freelance & Contract", new rows highlighted.
+// Sheet: the job leads go to the "Leads" tab since 18 Dec 2026 (Priority "4 - LinkedIn job"; the
+// ones found before stay in "Jobs - Freelance & Contract"), dropped jobs to "Jobs - Filtered Out".
+// --leads-later (run.sh): the job leads are left to the sync step that follows.
 import { readFile, writeFile } from 'node:fs/promises';
 import { countryCodes } from '../discovery/location.ts';
 import { AiUnavailableError, ClaudeLlm } from '../discovery/llm.ts';
-import { JOBS_FILTERED_TAB, JOBS_TAB, SENT_FILE, SentLog, stamp, syncJobs, upsertTab } from '../sheet/gsheet.ts';
+import { JOBS_FILTERED_TAB, JOBS_TAB, jobsInLeads, ONE_TAB_FROM, SENT_FILE, SentLog, stamp, syncJobs, upsertTab } from '../sheet/gsheet.ts';
 import { loadConfig } from '../config.ts';
 import { ApifyRunError, apifyRun, readDataset } from '../shared/apify-run.ts';
 import { RunBudget } from '../shared/budget.ts';
@@ -25,6 +27,7 @@ const REJUDGE = process.argv.includes('--rejudge');
 const TPR = process.argv.slice(2).find((a) => /^r\d+$/.test(a)) ?? 'r86400';
 const STATE = 'output/jobs-leads.json';
 const TAB = JOBS_TAB;
+const leadsLater = process.argv.includes('--leads-later');
 // What to search lives in the input file (its "jobs" block and "exclude_locations"), next to
 // the posts search, so one file holds every search setting: --input=<file>, default the
 // current search. The defaults below are what was built in until 29 Nov 2026.
@@ -212,8 +215,8 @@ console.log(`judged ${now.length}: ${[...counts].sort((a, b) => b[1] - a[1]).map
 if (sheet && (keeps.length || now.length || process.argv.includes('--backfill'))) {
   try {
     const sent = await SentLog.load(`output/${SENT_FILE}`);
-    const r = await syncJobs(sheet, state, sent, { all: process.argv.includes('--backfill') });
-    console.log(`google sheet <- "${JOBS_TAB}": ${r.keeps} new | "${JOBS_FILTERED_TAB}": ${r.filtered} new`);
+    const r = await syncJobs(sheet, state, sent, { all: process.argv.includes('--backfill'), leads: !leadsLater });
+    console.log(`google sheet <- job leads${leadsLater ? ' (sent by the sync step)' : ''}: ${r.keeps} new | "${JOBS_FILTERED_TAB}": ${r.filtered} new`);
     // A full row carries its own Fit, so any earlier "Weak - skip" on it is gone.
     for (const k of keeps) delete state.marks![String(k['Job Key'])];
   } catch (e: any) {
@@ -222,10 +225,17 @@ if (sheet && (keeps.length || now.length || process.argv.includes('--backfill'))
 }
 // Jobs in the sheet that today's rules no longer keep: marked, not deleted. Each mark is sent once
 // (a failed call is not recorded, so it is sent on the next jobs run).
+// Since 18 Dec 2026 a job lead's row may be in Leads, where its mark goes in "Tier"; one the
+// Sheet never got (judged and re-checked between two syncs) has no row to mark.
 const marks = marksToSend(before, state.jobs, state.marks);
 if (marks.length && sheet) {
   try {
-    await upsertTab(sheet, TAB, 'Job Key', ['Job Key', 'Fit'], marks.map((m) => ({ 'Job Key': m.id, Fit: m.fit })));
+    const sent = await SentLog.load(`output/${SENT_FILE}`);
+    const inLeads = jobsInLeads(state, (k) => sent.knows('Leads', k));
+    const old = marks.filter((m) => !inLeads.has(m.id) && (sent.knows(TAB, m.id) || Date.parse(state.jobs[m.id]?.at ?? '') < Date.parse(ONE_TAB_FROM)));
+    const leads = marks.filter((m) => inLeads.has(m.id));
+    if (old.length) await upsertTab(sheet, TAB, 'Job Key', ['Job Key', 'Fit'], old.map((m) => ({ 'Job Key': m.id, Fit: m.fit })), [], false);
+    if (leads.length) await upsertTab(sheet, 'Leads', 'Lead Key', ['Lead Key', 'Tier'], leads.map((m) => ({ 'Lead Key': inLeads.get(m.id), Tier: m.fit })), [], false);
     for (const m of marks) state.marks![m.id] = m.fit;
     console.log(`google sheet: ${marks.length} earlier rows re-checked and marked (${[...new Set(marks.map((m) => m.fit))].join('; ')})`);
   } catch (e: any) {

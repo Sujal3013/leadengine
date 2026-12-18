@@ -73,7 +73,7 @@ Test suite on 25 Nov 2026: 57/57 pass, `npx tsc` clean. Test files: `test/discov
 | Per market (`GEOS`: Worldwide, USA, UK, Canada, UAE, Australia, Saudi Arabia), async start + poll, one at a time | 🟡 UNVERIFIED (never ran: Apify cap) | `src/jobs/run.ts` `fetchGeo()` |
 | `--geos=`, `--no-fetch`, `--backfill`, `--rejudge` | `--no-fetch --backfill` ✅ (12 Nov); others 🟡 | `src/jobs/run.ts` |
 | Haiku judge: employer_type, engagement, primary_role, language, country, remote, need, first_dm | ✅ VERIFIED (3 Nov: 366 → 90 keep, 56 Strong) | `src/jobs/run.ts` `judge()` |
-| Sheet tab "Jobs - Freelance & Contract" (Fit, Language, Who To DM, Poster Profile…) | ✅ VERIFIED | `src/jobs/run.ts` + `src/sheet/gsheet.ts` `upsertTab()` |
+| Sheet tab "Jobs - Freelance & Contract" (Fit, Language, Who To DM, Poster Profile…); since 18 Dec 2026 new job leads go to "Leads" instead (tests only, not yet seen in a live run) | ✅ VERIFIED (old tab) | `src/jobs/run.ts` + `src/sheet/gsheet.ts` `upsertTab()` |
 | Mark rows the stricter rules no longer keep as "Weak - skip (…)" | 🟠 PARTIAL — 15 rows marked; 5 first-run rows never re-judged (bug B8) | `src/jobs/run.ts` (uses `output/jobs-leads.v1.json`) |
 | Sheet tab "Jobs - Filtered Out" with "Dropped Because", "AI Read" | ✅ VERIFIED (12 Nov, 520 rows) | `src/jobs/run.ts` `filteredRow()`, `WHY` |
 | Spend recorded / daily cap for jobs | 📋 PLANNED (not enforced) | — |
